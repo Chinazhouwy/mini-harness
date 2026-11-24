@@ -14,7 +14,6 @@ import io.agentscope.extensions.model.openai.OpenAIChatModel;
 
 import java.nio.file.Path;
 
-/** 每次回复新建一个 Agent，从对应 Bot 的文件加载提示词。 */
 public class AgentFactory {
     private final OpenAIChatModel model;
     private final JsonFileAgentStateStore stateStore;
@@ -45,11 +44,13 @@ public class AgentFactory {
         Toolkit toolkit = new Toolkit();
         toolkit.registerTool(tools);
         toolkit.registerTool(webTools);
-        toolkit.registerAgentTool(tools.spawnAgent(model, stateStore, webTools, eventStore));
+        var subAgentTool = tools.createSubAgentTool(model, stateStore, webTools, eventStore);
+        toolkit.registerAgentTool(subAgentTool);
+        // 只有聊天入口提供定时任务管理工具。
         if (scheduleTask != null) {
             toolkit.registerTool(scheduleTask);
         }
-        toolkit.registerTool(new ToolList(toolkit));
+        toolkit.registerTool(new ToolList());
         return ReActAgent.builder()
                 .name(bot.id())
                 .model(model)

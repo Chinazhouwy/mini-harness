@@ -1,10 +1,10 @@
 package com.chinazhouwy.feishubot.bot;
 
+import com.chinazhouwy.feishubot.config.ModelConfig;
 import com.chinazhouwy.feishubot.monitor.AgentEventStore;
 import com.chinazhouwy.feishubot.tool.DeepSeekWebTools;
 import com.chinazhouwy.feishubot.tool.FeishuTools;
 
-import com.chinazhouwy.miniharness.model.ModelConfig;
 import io.agentscope.extensions.model.openai.OpenAIChatModel;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
@@ -12,7 +12,7 @@ import org.springframework.context.annotation.Configuration;
 
 import java.io.IOException;
 
-/** 使用 miniharness-core 的 ModelConfig 创建 AgentScope4j 模型与 Agent 工厂。 */
+/** 使用 ModelConfig 创建 AgentScope4j 模型与 Agent 工厂。 */
 @Configuration(proxyBeanMethods = false)
 public class AiConfig {
 

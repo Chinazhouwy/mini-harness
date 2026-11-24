@@ -15,7 +15,7 @@
 可以在 IDE 单独运行对应方法，也可以一次运行三份同题 demo：
 
 ```bash
-mvn -pl study/study-spring-ai,study/study-spring-ai-alibaba,study/study-agentscope -am \
+mvn -Pstudy -pl study/study-spring-ai,study/study-spring-ai-alibaba,study/study-agentscope -am \
   '-Dtest=HarnessCoreDemoTest#compareTicketTask,FrameworkComparisonStudyTest#compareTicketTask' \
   -DexcludedGroups= test
 ```

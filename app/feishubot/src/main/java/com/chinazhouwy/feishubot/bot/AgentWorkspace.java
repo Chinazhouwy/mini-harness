@@ -16,7 +16,13 @@ import java.util.List;
 import java.util.Map;
 import java.util.StringJoiner;
 
-/** Bot 提示词模板和每个私聊的运行时版本。文件保存在工具工作区之外。 */
+/**
+ * 管理 Agent 创建时读取的四份 Markdown。默认模板在应用资源的 {@code bots/<botId>/}。
+ * 后台整理结果保存在项目下的 {@code data/feishubot/evolution/profiles/<botId>/<chatId>/}。
+ * 读取时逐个文件优先使用私聊版本，缺失时回退到模板。
+ * {@code AGENTS.md} 和 {@code SOUL.md} 定义做事规则和角色，
+ * {@code USER.md} 和 {@code MEMORY.md} 分别保存用户偏好和长期事实。
+ */
 @Component
 public final class AgentWorkspace {
     public static final List<String> FILES = List.of("AGENTS.md", "SOUL.md", "USER.md", "MEMORY.md");
@@ -26,6 +32,7 @@ public final class AgentWorkspace {
         this(ProjectPaths.home().resolve("data/feishubot/evolution"));
     }
 
+    /** 测试指定隔离目录，避免访问真实的私聊文件。 */
     AgentWorkspace(Path directory) {
         this.directory = directory;
     }
@@ -43,14 +50,21 @@ public final class AgentWorkspace {
     synchronized Map<String, String> snapshot(String botId, String chatId) {
         var files = new LinkedHashMap<String, String>();
         Path runtime = chatId == null ? null : profile(botId, chatId);
+        Path oldProfile = chatId == null ? null : directory.resolve("profiles")
+                .resolve(legacyEncodedId(botId)).resolve(legacyEncodedId(chatId));
         try {
             for (String name : FILES) {
                 Path file = runtime == null ? null : runtime.resolve(name);
+                if (file != null && !Files.exists(file)) {
+                    file = oldProfile.resolve(name);
+                }
                 if (file != null && Files.exists(file)) {
                     files.put(name, Files.readString(file));
                 } else {
-                    files.put(name, new ClassPathResource("bots/" + botId + "/" + name)
-                            .getContentAsString(StandardCharsets.UTF_8));
+                    files.put(name,
+                            new ClassPathResource("bots/" + botId + "/" + name)
+                                .getContentAsString(StandardCharsets.UTF_8)
+                    );
                 }
             }
         } catch (IOException e) {
@@ -59,6 +73,7 @@ public final class AgentWorkspace {
         return files;
     }
 
+    /** changes 提供要替换的完整正文，缺失的其他文件用 current 补齐。 */
     synchronized void apply(String botId, String chatId, Map<String, String> current,
                             Map<String, String> changes) throws IOException {
         Path runtime = profile(botId, chatId);
@@ -75,13 +90,23 @@ public final class AgentWorkspace {
     }
 
     private Path profile(String botId, String chatId) {
-        return directory.resolve("profiles").resolve(key(botId)).resolve(key(chatId));
+        validatePathId(botId);
+        validatePathId(chatId);
+        return directory.resolve("profiles").resolve(botId).resolve(chatId);
     }
 
-    static String key(String value) {
+    static void validatePathId(String id) {
+        if (id == null || !id.matches("[A-Za-z0-9_-]+")) {
+            throw new IllegalArgumentException("ID 只能包含字母、数字、下划线和连字符");
+        }
+    }
+
+    /** 兼容旧版已写入的目录和队列项。 */
+    static String legacyEncodedId(String value) {
         return Base64.getUrlEncoder().withoutPadding().encodeToString(value.getBytes(StandardCharsets.UTF_8));
     }
 
+    /** 先在同一目录写完整内容，再替换目标文件，避免读取到半写入状态。 */
     static void writeAtomically(Path target, String content) throws IOException {
         Files.createDirectories(target.getParent());
         Path staged = Files.createTempFile(target.getParent(), ".evolution-", ".tmp");

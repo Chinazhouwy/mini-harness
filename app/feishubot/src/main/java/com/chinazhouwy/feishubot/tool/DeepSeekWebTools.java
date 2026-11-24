@@ -2,7 +2,7 @@ package com.chinazhouwy.feishubot.tool;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.chinazhouwy.miniharness.model.ModelConfig;
+import com.chinazhouwy.feishubot.config.ModelConfig;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.tool.Tool;
@@ -21,7 +21,7 @@ import java.time.Duration;
 /**
  * DeepSeek 联网工具：web_search 调 Search API，web_fetch 调 Fetch API。
  *
- * <p>鉴权复用 miniharness-core 的 ModelConfig.apiKey，凭据不写进代码、配置示例或日志。
+ * <p>鉴权复用 ModelConfig.apiKey，凭据不写进代码、配置示例或日志。
  */
 @Component
 public class DeepSeekWebTools {

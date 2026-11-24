@@ -1,286 +1,101 @@
-# feishubot
+# MiniHarness
 
-基于 Spring Boot 和 AgentScope Java 的飞书 AI 机器人，支持长连接收发消息、子 Agent 委派和定时任务。
+用一个飞书助手和一组可复现的故障实验，学习 Java 中间件、分布式系统与 AI Agent 工程。每个专题都要能回答三个问题：系统在哪一步可能出错？怎样用测试复现？恢复后，怎样证明业务结果正确？
 
-系统学习 Spring AI、Spring AI Alibaba、AgentScope Java 的功能、API、底层原理与差异，逐步形成自己的 Harness。每次推进一个具体问题，用代码、日志和运行结果对照；不把阅读源码、模拟模型和真实模型验证混为一谈。
+[飞书应用与运行说明](app/feishubot/README.md) · [周末计划](#周末计划) · [长期路线图](#长期路线图) · [进度与证据](#进度与证据)
 
-## 模块与边界
+## 项目边界
 
-```text
-mini-harness/
-├── pom.xml                         # 聚合构建与通用插件，不引入任何 Agent 框架
-├── config/                         # 本地模型配置，真实凭据不入库、不进 JAR
-├── miniharness-core/               # 框架无关公共代码：配置读取 ModelConfig
-├── miniharness-runtime/            # 自研 Harness 内核：状态机/事件/DAG 执行/路由/评测/审批（只依赖 JDK+Jackson）
-├── miniharness-spring-ai/          # Spring AI 适配层：HarnessCore、模型创建、工具日志、SpringAiModelPort
-├── study/                          # 三框架学习线（不被应用依赖）
-│   ├── study-spring-ai/            # Spring AI 学习测试与 demo
-│   ├── study-agentscope/           # AgentScope 学习测试与 demo
-│   └── study-spring-ai-alibaba/    # Alibaba ReactAgent 学习测试与 demo
-└── app/                            # 应用线：后端 + 前端一起
-    ├── feishubot/                  # Spring Boot 飞书 AI 机器人：长连接收消息，调用模型回答
-    └── studio/                     # Vue3 前端（独立 npm 工程，只通过 HTTP/SSE 与后端通信）
-```
+- **应用**集中在 [app/feishubot](app/feishubot)。一个 Spring Boot 后端，按职责分 Java 子包。现阶段不新增 Maven 模块、独立服务或通用 SDK。
+- **实验**按当前需求设计，按专题分包。先用可控的模型和下游替身验证逻辑，再用真实依赖验证故障边界。有业务调用方之后才移入主代码。
+- **历史学习材料**保留在 [study](study)。原 core、runtime、spring-ai 不参与默认构建，也不作为应用设计依据。[app/studio](app/studio) 是单独的前端工程。旧版设计和交接文档只记录当时的工作。
+- **依赖方向**由飞书入口调用应用服务，服务调用 Agent 或任务执行逻辑。定时触发和 Agent 工具可以调用同一项业务操作。底层任务执行无需知道飞书消息、Prompt 或模型类型。
 
-| 模块 | 依赖与职责 |
-| --- | --- |
-| `miniharness-core` | 主代码只依赖 JDK，目前只有 `ModelConfig` 配置读取；被适配层与学习模块共用。 |
-| `miniharness-runtime` | **自研内核（v0.1）**：只依赖 JDK+Jackson，不含任何 Agent 框架类型。包含 Task/Run/Node 状态机与预算（core/task）、事件总线与回放（event）、DAG 编译与执行（workflow，含超时/重试/取消）、意图路由（capability）、失败经验→候选→评测→审批→回滚（evolution）、执行策略对比（strategy）、合成金融 Domain Pack（domain/finance）；模型通过 `ModelPort` 端口接入，离线用 Noop/Scripted 实现。设计见 [DESIGN-v0.1](docs/DESIGN-v0.1.md)。 |
-| `studio` | Vue3 + Vite 前端，5 个页面（Chat/Tasks/Run Inspector/Workflow Canvas/Evolution Review）。使用见 [STUDIO-GUIDE](docs/STUDIO-GUIDE.md)。 |
-| `feishubot` | Spring Boot 常驻应用，源码位于 `app/feishubot`。官方 SDK 长连接接收文本消息，经 AgentScope 模型生成回答后发回原会话。见 [模块说明](app/feishubot/README.md)。 |
-| `miniharness-spring-ai` | 依赖 core、runtime、Spring AI **2.0.2**、agent-utils **0.13.0**；既有 `HarnessCore` 学习实现，也有把 Spring AI 接到内核 `ModelPort` 的 `SpringAiModelPort` 适配。 |
-| `study/study-spring-ai` | 依赖 Spring AI 适配模块；保留 `HarnessCoreDemo`、`HarnessCoreDemoTest`、手写循环及 Spring AI 学习测试。 |
-| `study/study-agentscope` | 依赖 core、AgentScope **2.1.0-SNAPSHOT**；沿用其 Schema 4.38.0，不再替换 Surefire 运行类路径。新环境需要先取得该快照依赖。 |
-| `study/study-spring-ai-alibaba` | 依赖 core、Alibaba **1.1.2.2** 和 Spring AI **1.1.2**，本模块单独管理 Jackson 2.19.4。 |
+## 两个贯穿案例
 
-三个 `study-*` 模块彼此不依赖，也不被应用依赖。父工程不继承 Spring Boot 父 POM、不导入 Spring AI BOM；框架版本由使用它的模块自行管理。
+**案例 A · 每天 9 点发送 100 万条通知。** 5 台机器中有一台在发送后、记录成功前宕机。先拿一条通知、两个 Worker 复现，再讨论分片、余量和接管时限。用业务通知 ID 追踪发送事实，用执行代次判断谁有权更新任务。两者分开验证。
 
-Maven 聚合构建不等于把所有模块合并到一个运行类路径。分别运行各模块测试，应用只选择一套实现，才能同时隔离版本冲突与 Bean 扫描。
+**案例 B · 飞书助手执行到一半跑偏或重启。** 用户要求“查昨天失败的通知，汇总原因，先别重发”。保留原始目标、当前步骤、查询结果和禁止重发的约束。故意让模型提出重发，验证系统能拒绝越权动作、回到汇总步骤。重启后检查已经完成的查询是否被重复执行。
 
-## 代码迁移位置
+两个案例共用业务事实和故障场景。普通任务可以按策略重试，Agent 恢复还要重建计划、上下文、权限、工具结果和剩余预算。
 
-Java 包名大体保持不变，主要调整所在模块，方便继续已有练习：
+## 周末计划
 
-- [`HarnessCore`](miniharness-spring-ai/src/main/java/com/chinazhouwy/miniharness/HarnessCore.java)、`model/ModelCreator`、`tool/`、`advisor/`、`interceptor/` → `miniharness-spring-ai/src/main/java/`。
-- [`ModelConfig`](miniharness-core/src/main/java/com/chinazhouwy/miniharness/model/ModelConfig.java) → `miniharness-core/src/main/java/`，读取过程不依赖 Spring。
-- [`HarnessCoreDemoTest`](study/study-spring-ai/src/test/java/com/chinazhouwy/miniharness/HarnessCoreDemoTest.java) → `study/study-spring-ai/src/test/java/`。后续 Spring AI 练习继续放在这里，使用中文 `@DisplayName`。
-- `agentscope/study/` 全部移入 [`study/study-agentscope`](study/study-agentscope/src/test/java/com/chinazhouwy/miniharness/agentscope/study/)。
-- 原先同时引用两个框架的扩展点测试，拆成 Spring AI 的 [`AgentHookComparisonTest`](study/study-spring-ai/src/test/java/com/chinazhouwy/miniharness/springai/study/AgentHookComparisonTest.java) 与 AgentScope 的 [`AgentScopeHookTest`](study/study-agentscope/src/test/java/com/chinazhouwy/miniharness/agentscope/study/AgentScopeHookTest.java)，使用相同问题分别运行。
-- Alibaba 的 [`AlibabaReactAgentTest`](study/study-spring-ai-alibaba/src/test/java/com/chinazhouwy/miniharness/alibaba/study/AlibabaReactAgentTest.java) 演示 Graph 工具循环与 `invoke()` 的消息状态，包含离线验证与真实模型入口。
+以下均为待确认的实验预算。两天各按 7 小时有效时间安排，含环境排查和复盘。周一只复习。优先完成能重复运行、有断言的实验。
 
-原根目录 `src/` 已拆走。IDE 重新加载根 `pom.xml`，每个模块分别拥有 `src/main`、`src/test` 与自己的测试资源。
+| 日期与预算 | 亲手写的部分 | 验收方法与面试追问 |
+|---|---|---|
+| 12/12 周六 · 30 分 | 确认构建基线、MySQL 和 Redis 可用性 | 记录环境版本。无法连接就标记阻塞，替身实验单列 |
+| 60 分 · Spring | 在独立测试容器中写 BFPP、BPP 和初始化回调 | 断言修改 BeanDefinition、注入、初始化与代理的顺序。哪个阶段还能改定义？ |
+| 150 分 · 调度 | MySQL 抢占、续租、接管和结果提交 SQL | 两个连接竞争，只有一个获权。A 暂停、B 接管、A 恢复后更新行数为 0 |
+| 60 分 · Redis | 带所有者标识的加锁和 Lua 解锁 | A 过期、B 获锁，A 解锁失败且 B 的锁仍在。再解释 Redisson 续期的局限 |
+| 90 分 · RocketMQ | 画两条客户端调用链，写消费去重和可观察的消费 Hook | 对照 4.x Remoting 与 5.x gRPC/Proxy 路径，重复投递同一业务 ID，业务记录只有一条。记录真实 Broker 是否参与 |
+| 30 分 · 复盘 | 画通知故障时间线 | 给出接管时间、剩余吞吐量的计算条件和重复发送边界 |
+| 12/13 周日 · 90 分 | 写本地事务、Outbox 补发和消费幂等 | 业务回滚时无消息。发送后未标记成功时补发，同一业务只生效一次 |
+| 90 分 · Agent 上下文 | 构造超预算对话、配置压缩、验证记忆隔离 | 检查实际模型请求保留目标与限制。聊天 B 不能读到 A 的专属事实 |
+| 75 分 · 计划纠偏 | 写目标、步骤、允许动作校验和纠偏输入 | 固定模型输出“重发”，断言发送工具调用 0 次，下一步回到汇总。另测用户主动改目标 |
+| 75 分 · 恢复 | 写检查点保存与加载，区分已完成和结果未知的工具调用 | 重建执行器后从汇总继续。未知结果先查证。重建对象与杀进程恢复分别记录 |
+| 45 分 · 事务对照 | 以模拟冻结单写 TCC 状态转换表 | 逐项推演重复 Confirm、空回滚、Cancel 后迟到的 Try。没有运行就只标设计 |
+| 45 分 · SDD 复盘 | 选一个实验串联需求、测试、实现、审查和证据 | 能从需求找到失败用例、修复差异、测试结果和未覆盖风险 |
+| 12/14 周一 · 60 分 | 各用 20 分钟讲通知接管、Agent 纠偏、模拟追问 | 不加功能。每题讲清亲手实现、观测结果和适用边界 |
 
-## 模型配置
+**时间不够时**，先取消 TCC 展开、真实 MQ 双版本部署、模型在线对照和框架升级。只剩 4 小时就做调度接管 150 分钟、Agent 越权纠偏 75 分钟、证据整理 15 分钟。数据库不可用时先做状态机与纠偏，保留 MySQL 并发验证为待办。
 
-默认读取根目录的 `config/openrouter.local.properties`；从仓库根目录或子模块目录启动都能找到。现有本地文件已迁移，真实内容被 Git 忽略。新环境参照 [`config/openrouter.example.properties`](config/openrouter.example.properties) 创建本地文件：
+## 第一个实验 · 旧 Worker 能否覆盖新结果
 
-```properties
-miniharness.api.key=填写自己的密钥
-miniharness.base.url=填写兼容 OpenAI 的服务地址
-miniharness.model=填写模型名称
-```
+**范围**只做一条已到期的通知实例。任务定义描述何时触发，任务实例表示某次应执行的工作，执行记录描述每次尝试。第一轮手工插入实例，暂不实现 Cron 生成、分片、MQ 和管理页面。
 
-也可以通过环境变量 `MINIHARNESS_CONFIG` 或 JVM 参数 `-Dminiharness.config=/绝对路径/model.properties` 指定文件；JVM 参数优先。显式指定的路径不存在时直接报错。旧 `openrouter.*` 键继续兼容。
+1. **0–25 分钟**　写验收用例。两个独立连接指向同一行，以屏障控制竞争顺序，先让测试暴露无条件更新的问题。
+2. **25–75 分钟**　实现条件抢占。记录实例 ID、状态、owner、lease_until、epoch。使用数据库时间，每次获得执行权递增 epoch。受影响行数决定抢占是否成功。
+3. **75–115 分钟**　实现续租和提交。校验运行状态、owner、epoch 和租约有效期。暂停 A，在测试中将租约置为过去，B 接管，再放行 A。
+4. **115–150 分钟**　验证正常完成、同时抢占、有效续租、过期续租失败、旧提交失败、终态不可抢占。记录两次代次和每条 SQL 的更新行数。
 
-配置在运行时读取，不复制到模块的 resources，避免随着模块 JAR 打包。模型请求日志会打印提示词和工具内容，使用适合本地观察的测试数据。
+若到 90 分钟仍未跑通，先省去自动心跳线程和执行记录表，保留手动续租、接管和旧提交拒绝。后续再验证进程退出、网络分区与响应丢失。
 
-## 构建与运行
+**边界**：数据库拒绝旧写入无法撤回已发送的消息。下游支持幂等键时，重试沿用同一业务 ID。结果未知时优先查询或对账。下游既无幂等也无法查询时，记录待核实，明确重复与漏发的取舍。
 
-需要 JDK 21+、Maven。以下命令均从仓库根目录运行：
+## 长期路线图
 
-```bash
-# 编译、打包所有模块，并运行默认离线测试
-mvn verify
+按问题选题，阶段可交叉。表内均为计划，源码入口用于定位，实验时再固定实际版本、方法与来源。
 
-# 只运行 Spring AI 的离线工具循环与文件工具验证，自动构建上游模块
-mvn -pl study/study-spring-ai -am -Dtest=ManualSpringAiLoopTest,AgentUtilsToolStudyTest test
+| 阶段 | 亲手实现与源码对照 | 完成标志 |
+|---|---|---|
+| 1 · Spring 与 Boot | 简化 IOC、扫描与注入、单例与循环依赖、JDK/CGLIB 代理、拦截器链、Conditional 和 Starter。追踪 Spring 7.0.8 的 AbstractApplicationContext.refresh、doCreateBean、TransactionInterceptor.invoke | 复现代理自调用事务失效，解释哪些循环依赖无法解决 |
+| 1 · 并发与 JVM | JDK 21 线程池、阻塞队列、AQS、CAS、LockSupport、ThreadLocal 和异步上下文传播 | 制造队列积压、死锁和内存滞留，用线程转储、JFR、堆分析或 Arthas 定位 |
+| 2 · MySQL 与 MyBatis | 连接绑定、隔离级别、MVCC、索引和锁。简化 MapperProxy、Executor、Interceptor、TypeHandler，实验动态数据源和数据权限 | 两连接复现锁等待和回滚，验证跨线程连接边界及数据隔离 |
+| 2 · 分布式调度 | 定义、触发、实例、执行记录。比较 CAS 与 SKIP LOCKED，加入心跳、超时、退避、Misfire、取消、分片、背压和恢复 | 对照 Quartz、XXL-Job、PowerJob、ElasticJob。故障矩阵覆盖执行前、中、后宕机和并发接管 |
+| 3 · Redis 与 Redisson | 数据结构、编码、持久化、复制、Sentinel、Cluster。对照 RedissonLock，实验可重入锁、Watchdog、Pub/Sub、滑窗限流与两级缓存 | 验证锁过期、切主、缓存失效延迟。能解释各层一致性代价 |
+| 3 · RocketMQ | 4.9.7 的 DefaultMQPushConsumerImpl.pullMessage 与 5.3.2 的 GrpcMessagingApplication.receiveMessage。追踪 NameServer、Broker、Proxy、POP，手写 CommitLog、ConsumeQueue、Offset | 复现重平衡、刷盘与复制故障。验证集群、广播、顺序、延迟、事务消息及重试死信的适用条件 |
+| 4 · 基金交易模拟 | 申购、冻结、确认、补偿、对账。对照 XA/2PC、Seata AT 的 Undo Log 与全局锁、TCC、Saga、Outbox、MQ 事务消息 | 注入提交响应丢失、重复确认、空回滚和防悬挂场景，核对订单、余额、消息三方事实 |
+| 4 · Netty 与 RPC | NIO、Selector、EventLoop、Pipeline、ByteBuf，手写编解码、请求关联、代理、Future、心跳和重连 | 半包、粘包、乱序响应、超时及迟到响应均有测试 |
+| 5 · 公共组件与文件服务 | 从重复调用中提取 SPI、Hook、动态配置、线程池、Codec、Key 规则、Trace 和指标。用任务调度处理分片导出、本地文件、NAS 与对象存储 | 验证流式导出内存、断点续跑、文件权限及配置回滚。确有第二个接入方时再评估 SDK 拆分 |
+| 持续 · Agent | 沿用飞书执行链。对照 ReAct、Plan-and-Execute、工具注册、MCP、记忆、压缩、审批、预算、Checkpoint 和评测 | 用固定案例回放跑偏、重复调用、工具超时与恢复。记录成功率、误拦截、工具次数和 Token 成本 |
 
-# 验证 AgentScope 带参数工具的 Schema 注册，不需要旧 agentscope-study profile
-mvn -pl study/study-agentscope -am -Dtest=ToolSchemaIsolationTest test
+企业案例单独核对平安、微众 WeRedis、得物 DRedis 等公开材料。记录出处、版本和可验证结论，将公开实践、个人设计和亲手实测分开。
 
-# 验证 Alibaba Graph 的模型/工具循环与消息状态，不调用外部模型
-mvn -pl study/study-spring-ai-alibaba -am -Dtest=AlibabaReactAgentTest#scriptedToolLoopReturnsState test
+### AgentScope 迁移决策
 
-# 手动搭建最小执行图，观察 initGraph、条件路由和状态追加
-mvn -pl study/study-spring-ai-alibaba -am -Dtest=AlibabaReactAgentTest#initGraphDefinesToolLoop test
-```
+保留当前版本作为对照。候选 2.1.0-beta2 先在隔离实验中核对旧 session API、长期记忆开关、默认工具权限和会话隔离。分开验证依赖升级、ReActAgent 切换 HarnessAgent、接入 Durable 三件事。保留飞书长连接、已有会话数据和业务发送约束。只有兼容性和故障测试通过后再决定替换哪些代码。
 
-需要真实模型/外部服务的示例标记为 `@Tag("live")`；耗时与并发观察练习标记为 `@Tag("manual")`，默认均不执行。显式选定一个 demo，并清空排除标签：
+## 每次怎么做
 
-```bash
-# Spring AI：观察一趟任务结束后的执行状态
-mvn -pl study/study-spring-ai -am -Dtest=HarnessCoreDemoTest#chatWithRunState -DexcludedGroups= test
+1. 写一条需求、一条明确的失败场景和可观测的验收条件。先讨论关键取舍。
+2. 对照对应版本的官方文档与源码，记录类、方法、调用链和来源。AI 先提供测试、必要的骨架与提示，核心逻辑由学习者先写。
+3. 运行正常、并发和故障用例。查看 Git 差异，检查新增抽象是否必要、有没有掩盖异常。
+4. 按“需求 → 方案 → 代码 → 命令 → 观察结果 → 未覆盖风险 → 面试追问”记录证据。专题变长后再拆独立文档。
 
-# Spring AI：重建客户端与记忆组件，从本地文件数据库接续聊天
-mvn -pl study/study-spring-ai -am -Dtest=HarnessCoreDemoTest#chatWithPersistentMemory -DexcludedGroups= test
+## 进度与证据
 
-# Spring AI：通过 stdio 连接 filesystem MCP server，由模型读取临时文件
-# 需要 Node.js/npm；首次运行 npx 可能下载固定版本的服务包。
-mvn -pl study/study-spring-ai -am -Dtest=McpStudyTest#chatWithMcpFileTool -DexcludedGroups= test
+| 状态 | 截至 2026-12-12 的证据 |
+|---|---|
+| 应用构建 | 已清空飞书应用的旧测试。默认构建验证编译和打包，study 下的学习示例和测试独立保留 |
+| 已有代码 | 飞书长连接、ReActAgent、工具委派、会话状态、文件记忆、单机定时和事件监控。见[应用说明](app/feishubot/README.md) |
+| 已发现兼容问题 | 先前临时覆盖 beta2 时，学习代码 AgentSessionTest 的 agent.session(ctx) 编译失败。当前 POM 仍使用快照版 |
+| 待实验 | MySQL 接管、消息补偿、自动纠偏、跨进程恢复和框架迁移。当前没有百万级吞吐或生产高可用验证结论 |
 
-# AgentScope：真实模型调用文件工具
-mvn -pl study/study-agentscope -am -Dtest=AgentScopeFileDemo -DexcludedGroups= test
-
-# AgentScope：关闭旧实例后，从文件恢复同一用户、同一会话
-mvn -pl study/study-agentscope -am -Dtest=StateTest#test02SessionRecovery -DexcludedGroups= test
-
-# Alibaba：真实模型调用工具后读取 OverAllState
-mvn -pl study/study-spring-ai-alibaba -am -Dtest=AlibabaReactAgentTest#realModelReturnsState -DexcludedGroups= test
-
-# Alibaba：共享内存 Saver，重建 Agent 后按会话 ID 接续并检查工具消息
-mvn -pl study/study-spring-ai-alibaba -am -Dtest=AlibabaReactAgentTest#chatWithSessionCheckpoint -DexcludedGroups= test
-
-# Alibaba：同版本 MCP 文件服务，观察 Graph 状态中的工具请求、结果与最终回答
-mvn -pl study/study-spring-ai-alibaba -am -Dtest=McpStudyTest#chatWithMcpFileTool -DexcludedGroups= test
-
-# AgentScope：同版本 MCP 文件服务，观察 Toolkit 注册和完整消息中的工具请求／结果
-mvn -pl study/study-agentscope -am -Dtest=McpStudyTest#chatWithMcpFileTool -DexcludedGroups= test
-
-# MCP 失败代表例：不创建目标文件，观察 ERROR 工具结果和模型的后续解释
-mvn -pl study/study-agentscope -am -Dtest=McpStudyTest#chatWithMissingMcpFile -DexcludedGroups= test
-
-# 上下文压缩：同一长工具结果的全文／截断／框架摘要对照，摘要生成额外调用模型
-mvn -pl study/study-agentscope -am -Dtest=ContextCompressionTest#compareFullTruncatedAndSummary -DexcludedGroups= test
-
-# 长期记忆：提取到每日文件，整理 MEMORY.md，新会话读取与纠错、不同用户隔离
-mvn -pl study/study-agentscope -am -Dtest=LongTermMemoryTest#rememberCorrectAndRecall -DexcludedGroups= test
-
-# RAG：本地关键词向量检索、按资料版本过滤、真实模型回答与来源核对，以及无命中对照
-mvn -pl study/study-spring-ai -am -Dtest=HarnessCoreDemoTest#chatWithRetrievedDocuments -DexcludedGroups= test
-
-# Skills：先看到名称和描述，模型按需加载 SKILL.md，再执行其中要求的 Java 工具
-mvn -pl study/study-agentscope -am -Dtest=SkillsStudyTest#loadSkillThenUseTool -DexcludedGroups= test
-
-# HTTP 技能仓库：测试自启本机 HTTP 服务，无需远端服务
-mvn -pl study/study-agentscope -am -Dtest=SkillsStudyTest#loadSkillFromHttp -DexcludedGroups= test
-
-# 普通 Nacos 配置项方案：模拟 getConfig 返回值，不连接真实 Nacos
-mvn -pl study/study-agentscope -am -Dtest=SkillsStudyTest#loadSkillFromNacosConfigStub -DexcludedGroups= test
-
-# 权限与人工确认：固定模型提出工具请求，验证真实框架的允许、拒绝和批复恢复；不需要 API Key
-mvn -pl study/study-agentscope -am -Dtest=PermissionApprovalStudyTest test
-
-# 文件检查点：发布前暂停，重建 Saver 和执行图后恢复；不需要 API Key
-mvn -pl study/study-spring-ai-alibaba -am -Dtest=CheckpointRecoveryStudyTest#pauseAndResume test
-
-# 工作流与子 Agent：真实模型对照固定顺序、并行后汇总、主管通过工具委派
-mvn -pl study/study-agentscope -am -Dtest=WorkflowAndDelegationStudyTest -DexcludedGroups= test
-
-# 只看并行：两个助手独立处理，结果到齐后交给汇总助手
-mvn -pl study/study-agentscope -am -Dtest=WorkflowAndDelegationStudyTest#parallelThenSummarize -DexcludedGroups= test
-
-# 子 Agent 连续委派：主管从工具结果提取 session_id，第二次携带它恢复子会话
-mvn -pl study/study-agentscope -am -Dtest=WorkflowAndDelegationStudyTest#delegateWithSession -DexcludedGroups= test
-
-# 模型选择子 Agent：主管按问题选择助手，助手调用各自的 Java 查询工具
-mvn -pl study/study-agentscope -am -Dtest=WorkflowAndDelegationStudyTest#routeToSpecialist -DexcludedGroups= test
-
-# 子 Agent 查询失败：对照成功、失败反馈，用实际查询成功次数核对目标是否完成
-mvn -pl study/study-agentscope -am -Dtest=WorkflowAndDelegationStudyTest#delegateWithFailedQuery -DexcludedGroups= test
-
-# 子 Agent 参数：打印真实 Schema，Java 显式传参，对照携带与漏传 session_id
-mvn -pl study/study-agentscope -am -Dtest=SubAgentParametersStudyTest#showParametersAndSession -DexcludedGroups= test
-
-# 三框架同题：每个框架运行两种工单状态，核对两次工具调用、建议与随机核验码
-mvn -pl study/study-spring-ai,study/study-spring-ai-alibaba,study/study-agentscope -am \
-  '-Dtest=HarnessCoreDemoTest#compareTicketTask,FrameworkComparisonStudyTest#compareTicketTask' \
-  -DexcludedGroups= test
-
-# Java/Reactor 基础练习按方法单独运行
-mvn -pl study/study-agentscope -am -Dtest=ReactorStudyTest#creation -DexcludedGroups= test
-```
-
-IDE 可直接运行具体测试方法；Maven 的默认标签排除配置不会限制 IDE 直接运行。部分旧示例依赖 Redis、MCP 或人工输入，运行前查看该方法说明。结构化输出 demo 中也保留了当前模型不支持原生 JSON Schema 的失败演示，不建议一次运行所有真实模型示例。
-
-学习 demo 的 `@Test` 主要作为 IDE 运行入口：直接打印输入、输出、执行次数与阶段状态，方便观察；这批示例已移除业务结果断言，只保留必要的超时和运行失败处理。原有回归测试继续保留断言。
-
-
-启动 Spring Boot + AgentScope4j 飞书 AI 机器人：
+从仓库根目录执行。依赖版本见 [pom.xml](pom.xml)，当前需要本机或配置的 Maven 仓库能解析 AgentScope 快照。
 
 ```bash
-mvn -pl app/feishubot -am test
-mvn -pl app/feishubot -am package -DskipTests
-java -jar app/feishubot/target/feishubot-0.1.0.jar
+mvn clean verify
+mvn -Pstudy clean test
 ```
-
-飞书后台、凭证与运行边界见 [app/feishubot/README.md](app/feishubot/README.md)。运行日志写入项目根目录的 `logs/feishu-bot.log`，会话状态由 AgentScope 按 `chat_id` 写入 `logs/feishu-agent-state/`；这些目录已通过 `.gitignore` 排除。
-
-## 学习方向
-
-会话与状态的同题对照使用“记录学习任务，再重建组件询问任务”的案例：
-
-| 框架 / 示例 | 保存机制 | 会话定位 | 当前实验的边界 |
-| --- | --- | --- | --- |
-| Spring AI：`chatWithPersistentMemory` | `MessageWindowChatMemory` + JDBC 仓库 + H2 文件 | `ChatMemory.CONVERSATION_ID` | 保存聊天记忆；当前 JDBC 仓库过滤工具调用消息。 |
-| Alibaba：`chatWithSessionCheckpoint` | Graph 检查点 + `MemorySaver` | `RunnableConfig.threadId` | 保存图状态，观察到工具结果；重建 Agent 时共享同一个内存 Saver。 |
-| AgentScope：`StateTest#test02SessionRecovery` | `AgentState` + `JsonFileAgentStateStore` | `RuntimeContext.userId` + `sessionId` | 关闭旧 Agent，重新创建存储和 Agent 后从文件读回会话；测试使用临时目录。 |
-
-这些实验验证调用完成后的状态接续，没有演示实际重启 JVM 或在任意工具执行位置恢复。
-
-MCP 示例各自放在独立的 `McpStudyTest`，使用同版本 filesystem server，通过 stdio 发现工具，只暴露 `read_text_file`，读取临时文件中的随机校验码后关闭连接：
-
-- [Spring AI 示例](study/study-spring-ai/src/test/java/com/chinazhouwy/miniharness/McpStudyTest.java)：由 ChatClient 的工具循环执行。
-- [Alibaba 示例](study/study-spring-ai-alibaba/src/test/java/com/chinazhouwy/miniharness/alibaba/study/McpStudyTest.java)：复用 MCP → ToolCallback 适配层，由 ReactAgent 的 Graph 执行循环；打印状态中的工具请求、结果和最终回答，并核对文件校验码。
-- [AgentScope 示例](study/study-agentscope/src/test/java/com/chinazhouwy/miniharness/agentscope/study/McpStudyTest.java)：使用 McpClientBuilder 和 Toolkit.registration 注册单个远程工具，由 ReActAgent 执行循环；显式设置模型可见的名称前缀，结束后打印完整消息中的 ToolUseBlock／ToolResultBlock，核对校验码。
-
-失败代表例使用 AgentScope 的 `chatWithMissingMcpFile`：复用正常示例的连接／工具注册／消息打印，只改为不创建文件，观察 ERROR 工具结果及模型的后续解释。它验证工具执行失败的反馈，不代表协议异常、断线、关闭异常或另两套框架的失败路径已通过。
-
-主线保持：工具循环观察 → 三框架对照与隔离环境 → 模型/消息/工具/输出契约 → 扩展点与执行边界 → 运行时/并发/流式 → 会话/状态/MCP → 上下文/记忆/RAG/Skills → 权限/检查点/恢复 → 工作流/多 Agent/完成验证 → 综合实践。
-
-2026-11-18 接续安排：三框架 MCP 正常接入和 AgentScope 工具失败代表例已通过真实模型验证。接下来进入阶段 7；后四个大阶段合并为以下 8 组核心实验，组数不等于只需 8 次对话，不降低三框架功能、源码原理和差异比较的目标。
-
-| 顺序 | 原阶段 | 核心实验 |
-| --- | --- | --- |
-| 1 | 7 | 长工具结果处理、消息窗口与摘要压缩对照 |
-| 2 | 7 | 长期记忆的跨会话保存、检索、纠错和隔离 |
-| 3 | 7 | 小语料 RAG：切分、检索、过滤和来源核对 |
-| 4 | 7 | Skills 发现、渐进加载及工具执行边界 |
-| 5 | 8 | 工具权限、允许／拒绝／等待、人工确认及不可信工具输出 |
-| 6 | 8 | 检查点、暂停恢复、实际进程重启、幂等及工作区隔离 |
-| 7 | 9 | 顺序／并行工作流、路由与多 Agent 委派、失败归属和完成验证 |
-| 8 | 10 | 三框架比较、少量案例评估和综合实践 |
-
-第 7 组的代表实验已包含顺序、并行、模型选择助手、会话接续、查询失败与结果核对；当前进入最后一组（第 8 组），已新增三框架同题的小型综合实验。第 1—8 组均已有代表实验，前文和下文标注的待补项仍保留，不据此认定各组全部细项或三个框架所有能力均已覆盖。
-
-第 1 组已新增 [ContextCompressionTest](study/study-agentscope/src/test/java/com/chinazhouwy/miniharness/agentscope/study/ContextCompressionTest.java) 代表实验：手工构造工具历史，调用 AgentScope 的 `ConversationCompactor`，再用真实模型对照全文、截断和摘要。实测全文及本次摘要保留了工单号、验收码和操作限制，截断丢失后两项；摘要将 4 条历史缩为 2 条。它单独验证压缩组件，不代表自动触发、会话写回、长结果外置、另两套框架摘要机制或所有信息无损已验证。
-
-第 2 组已新增 [LongTermMemoryTest](study/study-agentscope/src/test/java/com/chinazhouwy/miniharness/agentscope/study/LongTermMemoryTest.java) 代表实验：显式调用 `MemoryFlushManager` 提取到每日账本、`MemoryConsolidator` 整理到 `MEMORY.md`，由新建 Harness 的新会话加载记忆。真实模型已验证原值读取、明确纠错后读取新值及不同用户隔离；每日账本仍保留旧历史。为保证观察顺序，本例关闭自动后台记忆任务并等待主动写入完成，不代表自动触发、删除／过期、另两框架记忆组合或实际进程重启均已验证。
-
-第 3 组已在 [HarnessCoreDemoTest](study/study-spring-ai/src/test/java/com/chinazhouwy/miniharness/HarnessCoreDemoTest.java) 新增 `chatWithRetrievedDocuments`：TokenTextSplitter 处理短资料，SimpleVectorStore 存储本地二值关键词向量，QuestionAnswerAdvisor 按版本过滤、检索并增强提示词。真实模型实测命中 2026 退款规则后答出 3 个工作日、随机核验码和正确来源；2099 版本无命中时明确无法确定。应用从 RETRIEVED_DOCUMENTS 核对实际来源，来源标识也显式写入正文。此例不代表神经语义 Embedding、长文切分效果、混合检索／重排或另外两套框架的 RAG 已验证。
-
-第 4 组已新增 [SkillsStudyTest](study/study-agentscope/src/test/java/com/chinazhouwy/miniharness/agentscope/study/SkillsStudyTest.java)：ReActAgent 挂载只读 FileSystemSkillRepository，自动接入 DynamicSkillMiddleware 和加载工具。真实模型实测先看到技能目录但看不到正文随机标记，调用 `load_skill_through_path` 后正文才进入模型请求，再执行 `query_ticket` Java 工具，最终输出指定简报与标记。这里的渐进加载指正文进入模型上下文的时机，Java 端可能早已读取文件；Skill 本身不新增工具权限。本例未验证附属脚本、热更新或另两框架 Skills 机制。后续进入权限与人工确认专题。
-
-同类中补充远程来源对照，仓库适配器位于 [RemoteSkillRepositories](study/study-agentscope/src/test/java/com/chinazhouwy/miniharness/agentscope/study/RemoteSkillRepositories.java)：
-
-- `loadSkillFromHttp`：通过真实 HTTP 请求本机临时服务。`GET /skills` 返回技能名称数组，`GET /skills/ticket-brief` 返回含 frontmatter 的 Markdown；目录和正文读取后适配为 AgentSkill，后续流程复用原示例。
-- `loadSkillFromNacosConfigStub`：模拟普通配置中心的 `getConfig(dataId, group)`，示例映射为 `namespace=demo-team`、`group=AGENT_SKILLS`、`dataId=skills.ticket-brief.md`。此处并没有连接 Nacos。
-- `connectRealNacosConfigExample`：实际使用 Nacos SDK 创建 ConfigService，读取相同配置并挂到 Agent；标有 `@Disabled`，默认不会运行。准备服务、namespace ID、配置项及认证后再启用，结束时释放客户端。
-
-本地目录、HTTP、模拟配置读取三个真实模型流程已通过；真实 Nacos 方法仅编译验证。配置中心方案是本项目对 AgentSkillRepository 的适配，不是官方 NacosSkillRepository／Nacos AI Skill ZIP 服务；本例也没有配置监听、远端附属资源或生产缓存。
-
-优先复用已有实验补对照，机制不同再增加独立示例。前面尚未收口的并发／取消、各框架契约与扩展点比较，以及 MCP Resources／Prompts、其余失败路径仍保留待补，不因进入阶段 7 而记为完成。
-
-第 5 组权限与人工确认新增 [PermissionApprovalStudyTest](study/study-agentscope/src/test/java/com/chinazhouwy/miniharness/agentscope/study/PermissionApprovalStudyTest.java)：两个离线测试覆盖 ALLOW、DENY、ASK 后批准、ASK 后拒绝。模型响应固定，权限引擎、事件、工具执行和会话恢复使用真实 AgentScope；日志展示 Java 工具的实际执行次数，直接观察权限效果。确认结果绑定原 ToolUseBlock，通过 Msg.METADATA_CONFIRM_RESULTS 回填，同一会话使用新 RuntimeContext 继续。测试中的批准／拒绝由代码模拟，没有人机界面，也未验证跨进程恢复、参数级文件权限、不可信工具输出或另两框架对应机制。
-
-第 6 组新增 [CheckpointRecoveryStudyTest](study/study-spring-ai-alibaba/src/test/java/com/chinazhouwy/miniharness/alibaba/study/CheckpointRecoveryStudyTest.java)：简明展示 FileSystemSaver 保存状态与下一节点，interruptBefore 在发布前暂停，重建 Saver 和执行图后沿用 threadId，通过 withResume 继续。当前例子只重建组件，没有重启 JVM，发布也只打印文字；跨进程恢复和幂等不放在这个入门示例中。恢复字段需注册更新策略，withResume 只是调度标记，不替代审批与鉴权。
-
-第 7 组在 [WorkflowAndDelegationStudyTest](study/study-agentscope/src/test/java/com/chinazhouwy/miniharness/agentscope/study/WorkflowAndDelegationStudyTest.java) 区分应用编排与子 Agent 委派：
-
-- `sequentialWorkflow`：Java 按顺序调用两个独立 Agent，显式传递结果。
-- `parallelThenSummarize`：Reactor 安排两个独立 Agent 并行，`Mono.zip` 等齐后交给汇总助手。这是应用编排基础，不单独算新的子 Agent 机制。
-- `delegateAsTool`：把复核助手注册为 ask_checker 工具，主管输出工具请求，框架执行子 Agent 并回填结果。
-- `delegateWithSession`：主管连续两次调用 ask_checker，第一次传入工单与验收码，第二次只问验收码，并携带第一次工具结果里的 `session_id`。通过日志观察不同 Agent 实例、相同子会话及恢复的历史；父会话不会整体自动复制给子 Agent，但主管仍可通过 message 主动传入资料，这不是权限隔离机制。
-- `routeToSpecialist`：主管挂载 ask_ticket、ask_refund 两个子 Agent 工具，分别输入工单状态与退款规则问题，由模型选择委派目标；两题使用不同主管会话，避免历史互相影响。每个助手只注册自己的查询工具，主管没有直接注册这些查询方法。日志展示“用户问题 → 主管选择 → 子 Agent 调用 Java 方法 → 最终回答”，每题后打印累计执行次数。真实模型实测第一题工单=1、退款=0，第二题累计工单=1、退款=1。数据为本地虚构资料，不访问工单、支付或退款服务；Java 没有按关键词写 if/else 选择助手。
-- `delegateWithFailedQuery`：同一个工单查询分别跑服务可用、不可用两种场景。失败场景由 Java 查询方法真实抛出 IllegalStateException，框架转换为子 Agent 可见的错误工具结果，子 Agent 报告失败后主管继续回答。应用根据查询方法记录的 successfulReads 独立核对是否取得状态，不分析模型有没有说“完成”。实测成功场景尝试=1、成功=1，失败场景尝试=1、成功=0，主管明确报告任务未完成。此处是只读查询目标核对，不代表通用任务验收器或写操作幂等机制。
-
-日志按“全程模型请求 #”从上往下阅读，父子 Agent 共用请求序号；“委派 #”单独标记主管实际发出的工具请求。主管历史只展示条数，每个新工具结果在回填时展开一次；子 Agent 将历史与本次输入分开展示，历史重发不代表工具再次执行。这是阅读用摘要，省略系统提示等内容，不是完整 HTTP 报文。
-
-参数阅读另见 [SubAgentParametersStudyTest](study/study-agentscope/src/test/java/com/chinazhouwy/miniharness/agentscope/study/SubAgentParametersStudyTest.java)：打印 SubAgentConfig 全部五项配置、SubAgentTool 实际生成的参数 Schema 与实际返回文本。Java 显式构造 input Map，依次演示新会话、提取返回文本中的 session_id 后继续追问、漏传 ID 后新建会话。这里由代码填写参数，真实模型只在子 Agent 内回答，不包含主管模型的自动委派；也没有通过手写 Schema 或修改工具自动补入 ID。
-
-示例使用虚构工单，不含业务断言。六个入口已用真实模型运行；连续委派实测中，两个子 Agent 实例 ID 不同但 session_id 相同，第二次模型输入包含首轮历史，并回答出 DEMO-7319。当前使用内存状态存储，没有验证重启恢复。失败代表例只覆盖业务工具抛异常后的反馈，不代表模型请求失败、超时与取消均已验证；并行失败与取消仍待补。模型选择助手仅覆盖两个清晰意图，尚未验证歧义与无匹配时的处理、多层委派或三框架完整协作对照，不因此标记第 7 组全部完成。工具参数及会话机制可参考 [SubAgentTool 官方说明](https://javadoc.io/static/io.agentscope/agentscope/2.0.0/io/agentscope/core/tool/subagent/SubAgentTool.html)，实际行为以项目当前 2.1.0-SNAPSHOT 依赖源码和运行日志为准。
-
-目前已有 Spring AI 工具循环、日志、会话参数、结构化输出、工具异常、预算与超时练习，也有 AgentScope 的分主题实验；模块拆分不代表所有专题都已完成。后续按专题分别在三个 `study-*` 模块运行对照，确有可复用契约时再提取到 core。
-
-第 8 组同题入口与结果见 [三框架比较](docs/THREE-FRAMEWORK-COMPARISON.md)：各自执行“查询工单 → 按实际状态查询规则 → 回答并保留随机核验码”。每个框架分别运行“处理中”和“已完成”两种案例，六个真实模型场景均观测到两次 Java 查询、规则入参匹配、核验码保留和建议匹配；完整消息链均有三轮助手回复。本轮比较工具适配、循环与状态读取，不据此评价性能或认定其余待补能力已完成。
-
-原 README 的长程任务与股票研究说明对应旧分支，当前源码没有这些后端实现，已移除失效的入口和文档链接。公众号待发布稿与每日总结继续放在仓库外的 `/Users/chinazhouwy/Documents/公众号文章`。
-
-参考：[Maven 多模块构建](https://maven.apache.org/guides/mini/guide-multiple-modules.html)、[Spring AI](https://docs.spring.io/spring-ai/reference/)、[Spring AI Alibaba](https://www.java2ai.com/docs/quick-start/)、[AgentScope Java](https://github.com/agentscope-ai/agentscope-java)。
-
-## MiniHarness v0.1：自进化 Agent Runtime & Studio（2026-11-18）
-
-在本分支（`codex/miniharness-self-evolving-v01`）上完成了第一个自进化闭环原型，**学习模块保持不动**。详见 [docs/DESIGN-v0.1.md](docs/DESIGN-v0.1.md)（方案）与 [docs/TECH-REPORT-v0.1.md](docs/TECH-REPORT-v0.1.md)（复盘报告，含已实现/仍是概念的边界说明）。
-
-```text
-miniharness-runtime/        # 新增：框架无关 Harness 内核（状态机/事件/DAG编译执行/路由/进化引擎），只依赖 JDK+Jackson
-app/studio/                 # 新增：Vue3+TS+Pinia+Vue Flow 前端，全部消费真实 API（无 Mock）
-miniharness-spring-ai/      # 扩展：SpringAiModelPort 适配器（依赖方向：适配层→内核）
-```
-
-可运行闭环：用户输入 → 规则路由匹配任务/Workflow → 执行 v1 → 事件与轨迹落账 → 失败经验产生 v2 候选（插入口径验证节点）→ 训练/留出双集对比评测 → 人工批准/拒绝 → 发布新版本 → 再次执行（行为真实不同）→ 回滚。金融数据全部为标注的合成数据，不接入真实行情与交易。
-
-```bash
-# 全部离线测试（live/manual 默认排除）
-mvn test
-```
-

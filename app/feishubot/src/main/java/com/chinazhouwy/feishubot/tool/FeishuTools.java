@@ -9,7 +9,6 @@ import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.core.message.ToolResultBlock;
-import io.agentscope.core.tool.AgentTool;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
 import io.agentscope.core.tool.Toolkit;
@@ -29,7 +28,7 @@ import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
 import java.util.function.Supplier;
 
-/** 普通 Bot 的工作区文件工具和子 Agent 委派。 */
+/** 主 Agent 和子 Agent 共用工作区文件工具，记忆文件由应用内部管理。 */
 @Component
 public class FeishuTools {
     private static final String WORKSPACE = ".feishu-agent-workspace";
@@ -49,6 +48,7 @@ public class FeishuTools {
     FeishuTools(Path home) {
         this.workspace = home.resolve(WORKSPACE).toAbsolutePath().normalize();
         this.writeLog = home.resolve("logs").resolve(WRITE_LOG);
+        // 除了限制路径范围，还要挡住保留文件名和可能指向工作区外的符号链接。
         this.fileTools = new FilesystemTool(new LocalFilesystem(workspace, LocalFsMode.SANDBOXED, null, 10, null) {
             @Override
             protected Path resolvePath(RuntimeContext context, String key) {
@@ -70,7 +70,6 @@ public class FeishuTools {
         });
     }
 
-    /** 读取文件；编辑前先读，大文件可用 offset、limit、char_offset、max_chars 分页。 */
     @Tool(name = "read", readOnly = true,
             description = "读取文件内容。编辑前先 read；大文件可用 offset、limit、char_offset、max_chars 分页。")
     public ToolResultBlock read(
@@ -83,7 +82,6 @@ public class FeishuTools {
         return withWorkspaceAccess(() -> fileTools.readFile(context, path, offset, limit, charOffset, maxChars));
     }
 
-    /** 新建文件；已存在的文件会失败，修改已有内容请用 edit。 */
     @Tool(name = "write",
             description = "新建文件并写入完整内容。已存在的文件会失败，修改现有文件请用 edit。")
     public ToolResultBlock write(
@@ -91,12 +89,10 @@ public class FeishuTools {
             @ToolParam(name = "path", description = "目标文件路径，相对 workspace") String path,
             @ToolParam(name = "content", description = "要写入的完整内容") String content) {
         ToolResultBlock result = withWorkspaceAccess(() -> fileTools.writeFile(context, path, content));
-        // 写入拦截器：单独记录到 logs/feishu-write-record.log，不混进主日志。
         recordWrite(context, path, result);
         return result;
     }
 
-    /** 精确替换现有文件中的文本。 */
     @Tool(name = "edit",
             description = "精确替换现有文件中的文本；old_string 必须唯一，或用 replace_all=true 替换全部。")
     public ToolResultBlock edit(
@@ -117,7 +113,6 @@ public class FeishuTools {
         }
     }
 
-    /** 把每次 write 追加到独立文件：时间、sessionId、相对路径、绝对 fileUrl、结果状态。 */
     private void recordWrite(RuntimeContext context, String path, ToolResultBlock result) {
         String sessionId = context == null ? "-" : String.valueOf(context.getSessionId());
         String fileUrl = workspace.resolve(path).toAbsolutePath().normalize().toUri().toString();
@@ -133,18 +128,17 @@ public class FeishuTools {
         }
     }
 
-    /**
-     * spawn_agent：复用 AgentScope 官方 SubAgentTool，由主 Agent 委派独立任务。
-     * 官方协议参数是 message（必填）和 session_id（可选，用于追问同一子 Agent）。
-     */
-    public AgentTool spawnAgent(OpenAIChatModel model, AgentStateStore stateStore, DeepSeekWebTools webTools, AgentEventStore eventStore) {
+    /** 组装委派工具。AgentScope 收到 spawn_agent 调用时才执行 provider 创建子 Agent。 */
+    public SubAgentTool createSubAgentTool(OpenAIChatModel model, AgentStateStore stateStore,
+                                          DeepSeekWebTools webTools, AgentEventStore eventStore) {
         SubAgentProvider<ReActAgent> provider = () -> ReActAgent.builder()
                 .name("feishu-sub-agent")
                 .description("处理一个独立任务的子助手")
                 .model(model)
                 .toolkit(subAgentToolkit(webTools))
                 .sysPrompt("你是飞书主助手委派的子 Agent，直接完成分配的任务，并用简洁中文汇报结果。需要联网时用 web_search 搜索、用 web_fetch 读原文。")
-                .middleware(new ModelRequestLogMiddleware()).middleware(eventStore.middleware())
+                .middleware(new ModelRequestLogMiddleware())
+                .middleware(eventStore.middleware())
                 .build();
 
         SubAgentConfig config = SubAgentConfig.builder()
@@ -156,7 +150,7 @@ public class FeishuTools {
         return new SubAgentTool(provider, config);
     }
 
-    /** 子 Agent 使用同样的工作区文件工具和 DeepSeek 联网工具，避免把 spawn_agent 再传给下一层。 */
+    /** 子 Agent 只装配文件和联网工具，委派入口留在主 Agent。 */
     private Toolkit subAgentToolkit(DeepSeekWebTools webTools) {
         Toolkit toolkit = new Toolkit();
         toolkit.registerTool(this);

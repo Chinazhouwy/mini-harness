@@ -16,7 +16,7 @@ import org.springframework.stereotype.Service;
 
 import java.time.Duration;
 
-/** 用 bot + chat_id 作为 AgentScope 的 sessionId，会话由框架自动落盘和恢复。 */
+/** 执行聊天回复和用户创建的定时任务。聊天按 Bot 和 chatId 保存会话。 */
 @Service
 public class AiReplyService {
     private static final Logger log = LoggerFactory.getLogger(AiReplyService.class);
@@ -50,6 +50,7 @@ public class AiReplyService {
         return run(bot, chatId, userText, context, scheduleTask);
     }
 
+    /** 后台用 traceId 把已发送的这一轮问答与同一轮的工具结果关联起来。 */
     public void recordCompletedReply(String chatId, String userText, String answer, RuntimeContext context) {
         evolution.record(botRegistry.defaultBot().id(), chatId,
                 (String) context.get("feishu.traceId"), userText, answer);
@@ -61,6 +62,7 @@ public class AiReplyService {
     }
 
     private void runScheduled(SchedTask task) {
+        // 定时任务用自己的会话保存执行历史，提示词使用投递聊天的记忆。
         RuntimeContext context = eventStore.newContext(task.botId() + ":task:" + task.taskId(), null);
         eventStore.appEvent(context, "SCHEDULED_TASK", "START", task.taskId(), task.instruction());
         try {

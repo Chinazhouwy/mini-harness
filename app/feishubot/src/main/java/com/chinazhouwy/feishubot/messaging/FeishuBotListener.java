@@ -19,7 +19,7 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 
 /**
- * Spring 常驻的飞书长连接监听器：启动时建立 WebSocket，destroy 时关闭连接和线程池。
+ * 飞书长连接入口。SDK 回调把消息交给虚拟线程，模型调用和回复发送都在工作线程执行。
  */
 @Component
 public class FeishuBotListener {
@@ -59,7 +59,6 @@ public class FeishuBotListener {
                 .build();
     }
 
-    /** Spring Bean 创建后由生命周期注解触发，等价于原来的 main 启动长连接。 */
     @jakarta.annotation.PostConstruct
     public void start() {
         wsClient.start();

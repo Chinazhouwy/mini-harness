@@ -27,7 +27,11 @@ import java.util.List;
 import java.util.Map;
 import java.util.stream.Collectors;
 
-/** 汇总已完成的私聊。模型提炼改动，后台任务负责校验和写入。 */
+/**
+ * 私聊回复发送成功后，每轮问答先写入磁盘队列。
+ * 定时任务按 Bot 和私聊分批处理，将问答、工具结果和现有的四份文件交给模型提炼。
+ * 模型返回要更新的文件，应用负责校验和写入。
+ */
 @Component
 public class MemoryEvolution {
     private static final Logger log = LoggerFactory.getLogger(MemoryEvolution.class);
@@ -80,6 +84,7 @@ public class MemoryEvolution {
         }
         for (var entry : chats.entrySet()) {
             List<Turn> turns = entry.getValue();
+            // 以最近一轮回复的时间判断空闲，把相邻的问答一起处理。
             if (turns.getLast().completedAt() > cutoff.toEpochMilli()) {
                 continue;
             }
@@ -133,14 +138,18 @@ public class MemoryEvolution {
             throw new IOException("后台模型返回了无效的记忆文件更新");
         }
         workspace.apply(chat.botId(), chat.chatId(), files, changes);
+        // 保存成功后才清理队列。模型或写入失败时，下次调度可以重试。
         for (Turn turn : turns) {
             Files.deleteIfExists(pendingFile(turn));
+            Files.deleteIfExists(workspace.pendingDirectory()
+                    .resolve(AgentWorkspace.legacyEncodedId(turn.traceId()) + ".json"));
         }
         log.info("记忆整理完成 botId={} 更新文件={} 来源 traceId={}", chat.botId(), changes.keySet(), traceIds);
     }
 
     private Path pendingFile(Turn turn) {
-        return workspace.pendingDirectory().resolve(AgentWorkspace.key(turn.traceId()) + ".json");
+        AgentWorkspace.validatePathId(turn.traceId());
+        return workspace.pendingDirectory().resolve(turn.traceId() + ".json");
     }
 
     private static String clip(String text) {

@@ -16,13 +16,14 @@ import java.util.Map;
 import java.util.concurrent.ScheduledFuture;
 import java.util.function.Consumer;
 
-/** 保存任务定义，并在当前进程中注册计时器。 */
+/** 用 JSON 保存任务定义和启停状态，进程内的计时器在每次启动时重建。 */
 @Component
 public class BotTaskScheduler implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(BotTaskScheduler.class);
 
     private final ScheduledTaskStore store;
     private final ThreadPoolTaskScheduler scheduler = new ThreadPoolTaskScheduler();
+    // tasks 包含已停用的定义，active 只包含当前已注册的计时器。
     private final Map<String, SchedTask> tasks = new LinkedHashMap<>();
     private final Map<String, Registration> active = new LinkedHashMap<>();
 
@@ -88,7 +89,7 @@ public class BotTaskScheduler implements AutoCloseable {
         return new Registration(future, token);
     }
 
-    /** 回调在任务落盘并激活后才放行，失败或停止的注册不会继续触发。 */
+    /** 只放行已落盘的当前注册实例。相同任务 ID 重试时，旧回调仍会被拦住。 */
     private synchronized boolean isActive(String taskId, Object token) {
         Registration registration = active.get(taskId);
         return registration != null && registration.token() == token;
