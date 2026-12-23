@@ -10,7 +10,7 @@
 mvn -f app/feishubot/pom.xml clean verify
 ```
 
-需要 Maven 能解析 [根 POM](../../pom.xml) 指定的 AgentScope 快照。当前应用没有单元测试，构建成功仅验证编译和打包。
+需要 Maven 能解析 [根 POM](../../pom.xml) 指定的 AgentScope 快照。默认构建排除 `live` 测试，构建成功仅验证编译和打包。真实 MySQL 测试见下文。
 
 ## 连接飞书
 
@@ -41,3 +41,18 @@ java -jar app/feishubot/target/feishubot-0.1.0.jar
 - [BotTaskScheduler](src/main/java/com/chinazhouwy/feishubot/schedule/BotTaskScheduler.java) 使用进程内 ThreadPoolTaskScheduler。任务定义及启停状态保存在 `data/feishubot/scheduled-tasks.json`。启动时按当前时间重建计时器，停机期间错过的触发没有自动补跑保证。
 - JSON 会话状态可以接续历史。能否从某次工具调用中断处恢复，需要单独验证。对已发送但响应丢失的消息，不能仅凭本地状态认定发送失败。
 - 监控事件用于观察和排查。它们没有承担多实例抢占、执行权隔离或外部业务去重职责。
+
+## 分布式任务调度
+
+`task` 包只负责数据库调度。原有 `schedule` 包继续处理飞书 JSON 定时任务。新版[建表脚本](src/main/resources/task/schema.sql)适用于空库，无法升级旧三表结构。旧库未迁移前保持轮询关闭。
+
+1. 调用 `TaskJobService.submit` 提交任务。传入 UTC 执行时间，留空表示立即可领。最大次数包含首次领取，按任务指定值、应用配置 `miniharness.task.default-max-execute-count`、数据库默认值 3 的顺序取值。
+2. 每个节点注册相同的 `TaskHandler` 类型集合，设置 `miniharness.task.enabled=true` 后启动轮询。缺失处理器会使该任务失败。默认租约 30 秒，每 10 秒续租。
+3. `TaskEngine` 优先接管过期任务，再领取到期任务。领取事务提交后才调用处理器。`SUCCESS`、`FAILED` 结束任务，`RETRY` 或处理器异常回到 `WAITING`。独立扫描将到期且次数耗尽的等待任务、租约过期且次数耗尽的运行任务转为失败。
+4. `fencing_token` 在同一任务内递增，只约束调度表续租和回写。业务处理器自行处理外部调用结果，尤其要防止超时后重复产生副作用。
+
+在本目录运行 MySQL 8 集成测试前，准备专用空库 `scheduler_test`，设置 `SCHEDULER_TEST_URL`、`SCHEDULER_TEST_USER`、`SCHEDULER_TEST_PASSWORD`。测试会创建表，扫描库中的可领取任务，按 ID 清理本次创建的数据。
+
+```bash
+mvn -Dgroups=live -DexcludedGroups= -Dtest=TaskEngineMySqlTest test
+```
