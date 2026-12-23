@@ -52,22 +52,6 @@ public class DeliveryService {
         return resume(rec, actionType, requestParams, client);
     }
 
-    /** 仅原发送线程已停止后人工调用：核验指定尝试并查询，按 requestId 主键更新。 */
-    public DeliveryResult reconcile(String requestId, DeliveryClient client, int attempts) {
-        DeliveryRecord rec = reload(requestId);
-        if (!client.channel().equals(rec.channel())) {
-            throw new IllegalArgumentException("渠道不一致:" + requestId);
-        }
-        if (rec.status() != DeliveryStatus.IN_FLIGHT || rec.attempts() != attempts) {
-            throw new IllegalStateException("状态或次数不匹配:" + requestId);
-        }
-        if (mapper.casResult(requestId, DeliveryStatus.IN_FLIGHT, attempts,
-                new DeliveryResult(DeliveryStatus.UNKNOWN, rec.responseResult(), rec.lastError())) == 0) {
-            return toResult(reload(requestId));
-        }
-        return query(requestId, attempts, client);
-    }
-
     /** 同一步骤必须对应相同的动作、渠道和请求内容。 */
     private DeliveryResult resume(DeliveryRecord rec, String actionType, String requestParams,
                                   DeliveryClient client) {
@@ -76,9 +60,9 @@ public class DeliveryService {
             throw new IllegalArgumentException("步骤参数不一致:" + rec.businessId() + "#" + rec.stepNo());
         }
         return switch (rec.status()) {
-            case RETRYABLE -> retry(rec, client); // 上次失败了，可以重试
-            case UNKNOWN -> query(rec.requestId(), rec.attempts(), client); // 对方返回的结果未知，如果对方有查询接口，可以查询
-            case IN_FLIGHT, SUCCESS, FAILED, MANUAL -> toResult(rec); // 直接返回结果
+            case RETRYABLE -> retry(rec, client); // 渠道明确未受理
+            case PENDING -> query(rec.requestId(), rec.attempts(), client); // 待确认，只查原流水
+            case SUCCESS, FAILED, MANUAL -> toResult(rec); // 直接返回结果
         };
     }
 
@@ -90,13 +74,17 @@ public class DeliveryService {
         return send(rec.requestId(), rec.requestParams(), rec.attempts() + 1, client);
     }
 
-    /** 发送后按 IN_FLIGHT 条件落库；UNKNOWN 时继续查询，避免重复发送。 */
+    /** 发送结果待确认时，立即按原流水查询一次。 */
     private DeliveryResult send(String requestId, String requestParams, int attempts, DeliveryClient client) {
         DeliveryResult result = invoke("send", requestId, () -> client.send(requestId, requestParams));
-        if (mapper.casResult(requestId, DeliveryStatus.IN_FLIGHT, attempts, result) == 0) {
+        if (mapper.casResult(requestId, DeliveryStatus.PENDING, attempts, result) == 0) {
+            // 并发查询可能因渠道不支持查询而先转人工，仍应收下本次发送的明确结果。
+            if (result.status() == DeliveryStatus.SUCCESS || result.status() == DeliveryStatus.FAILED) {
+                mapper.casResult(requestId, DeliveryStatus.MANUAL, attempts, result);
+            }
             return toResult(reload(requestId));
         }
-        if (result.status() == DeliveryStatus.UNKNOWN) {
+        if (result.status() == DeliveryStatus.PENDING) {
             return query(requestId, attempts, client);
         }
         return result;
@@ -105,9 +93,9 @@ public class DeliveryService {
     /** 查询可能与其他执行机并发，返回数据库中已确认的结果。 */
     private DeliveryResult query(String requestId, int attempts, DeliveryClient client) {
         DeliveryResult result = invoke("query", requestId, () -> client.query(requestId));
-        if (result.status() != DeliveryStatus.UNKNOWN || result.responseResult() != null
+        if (result.status() != DeliveryStatus.PENDING || result.responseResult() != null
                 || result.lastError() != null) {
-            mapper.casResult(requestId, DeliveryStatus.UNKNOWN, attempts, result);
+            mapper.casResult(requestId, DeliveryStatus.PENDING, attempts, result);
         }
         return toResult(reload(requestId));
     }
@@ -119,13 +107,10 @@ public class DeliveryService {
             if (result == null || result.status() == null) {
                 throw new IllegalStateException("渠道返回空结果:" + requestId);
             }
-            if (result.status() == DeliveryStatus.IN_FLIGHT) {
-                throw new IllegalStateException("渠道不可返回IN_FLIGHT:" + requestId);
-            }
             return result;
         } catch (IOException e) {
             log.warn("{}异常 requestId={} err={}", phase, requestId, e.getClass().getSimpleName());
-            return new DeliveryResult(DeliveryStatus.UNKNOWN, null, phase + " IO异常:" + e.getClass().getSimpleName());
+            return new DeliveryResult(DeliveryStatus.PENDING, null, phase + " IO异常:" + e.getClass().getSimpleName());
         }
     }
 

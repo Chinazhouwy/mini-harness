@@ -34,7 +34,7 @@ class SmsNoticeExampleTest {
 
             return switch (result.status()) {
                 case SUCCESS -> TaskResult.SUCCESS;
-                case RETRYABLE, UNKNOWN, IN_FLIGHT -> TaskResult.RETRY;
+                case RETRYABLE, PENDING -> TaskResult.RETRY;
                 case FAILED, MANUAL -> TaskResult.FAILED;
             };
         }
@@ -46,7 +46,7 @@ class SmsNoticeExampleTest {
         when(sms.channel()).thenReturn("SMS");
         when(sms.send(anyString(), anyString())).thenThrow(new SocketTimeoutException());
         when(sms.query(anyString())).thenReturn(
-                new DeliveryResult(DeliveryStatus.UNKNOWN, null, null),
+                new DeliveryResult(DeliveryStatus.PENDING, null, null),
                 new DeliveryResult(DeliveryStatus.SUCCESS, "已送达", null));
 
         var handler = new SmsNoticeHandler(new DeliveryService(new DeliveryExampleRecords()), sms);

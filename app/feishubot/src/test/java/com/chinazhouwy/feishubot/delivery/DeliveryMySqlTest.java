@@ -91,7 +91,7 @@ class DeliveryMySqlTest {
     @Autowired PlatformTransactionManager txManager;
 
     private static final DeliveryResult OK = new DeliveryResult(SUCCESS, "receipt", null);
-    private static final DeliveryResult PENDING = new DeliveryResult(UNKNOWN, null, null);
+    private static final DeliveryResult UNCONFIRMED = new DeliveryResult(PENDING, null, null);
     private static final DeliveryResult REJECTED = new DeliveryResult(RETRYABLE, null, "未受理");
 
     private final String businessId = UUID.randomUUID().toString();
@@ -134,6 +134,7 @@ class DeliveryMySqlTest {
         } else {
             when(client.send(anyString(), eq("p"))).thenReturn(OK);
         }
+        when(client.query(anyString())).thenReturn(UNCONFIRMED);
         CyclicBarrier barrier = new CyclicBarrier(5);
         try (var pool = Executors.newFixedThreadPool(5)) {
             List<Future<DeliveryStatus>> futures = new ArrayList<>();
@@ -145,7 +146,7 @@ class DeliveryMySqlTest {
             }
             for (var f : futures) {
                 DeliveryStatus result = f.get(10, TimeUnit.SECONDS);
-                assertTrue(result == IN_FLIGHT || result == SUCCESS);
+                assertTrue(result == PENDING || result == SUCCESS);
             }
         }
         verify(client, times(attempt)).send(requestId(), "p");
@@ -157,7 +158,7 @@ class DeliveryMySqlTest {
     void committedBeforeSendAndIndependentOfCallerRollback() throws Exception {
         when(client.send(anyString(), eq("p"))).thenAnswer(call -> {
             assertFalse(TransactionSynchronizationManager.isActualTransactionActive());
-            assertEquals("IN_FLIGHT", storedStatus());
+            assertEquals("PENDING", storedStatus());
             return OK;
         });
         new TransactionTemplate(txManager).executeWithoutResult(tx -> {
@@ -189,11 +190,11 @@ class DeliveryMySqlTest {
     }
 
     @Test
-    void queryIOExceptionUnknownNextOnlyQueries() throws Exception {
+    void queryIOExceptionPendingNextOnlyQueries() throws Exception {
         when(client.send(anyString(), eq("p"))).thenThrow(new IOException("send"));
-        when(client.query(anyString())).thenThrow(new IOException("query")).thenReturn(PENDING, OK);
+        when(client.query(anyString())).thenThrow(new IOException("query")).thenReturn(UNCONFIRMED, OK);
         DeliveryResult first = execute();
-        assertEquals(UNKNOWN, first.status());
+        assertEquals(PENDING, first.status());
         assertTrue(first.lastError().contains("IOException"));
         assertEquals(first, execute());
         assertEquals(OK, execute());
@@ -213,7 +214,7 @@ class DeliveryMySqlTest {
 
     @Test
     void explicitUnacceptedBecomesRetryableNextSucceeds() throws Exception {
-        when(client.send(anyString(), eq("p"))).thenReturn(PENDING, OK);
+        when(client.send(anyString(), eq("p"))).thenReturn(UNCONFIRMED, OK);
         when(client.query(anyString())).thenReturn(REJECTED);
         assertEquals(REJECTED, execute());
         verify(client).send(requestId(), "p");
@@ -223,40 +224,52 @@ class DeliveryMySqlTest {
     }
 
     @Test
-    void unexpectedRuntimeExceptionThrownAndReconcileRecovers() throws Exception {
+    void nextExecuteQueriesAfterInterruptedSend() throws Exception {
         when(client.send(anyString(), eq("p"))).thenThrow(new RuntimeException("boom"));
         assertThrows(RuntimeException.class, () -> execute().status());
-        assertEquals("IN_FLIGHT", storedStatus());
-        assertThrows(IllegalStateException.class, () -> service.reconcile(requestId(), client, 99));
+        assertEquals("PENDING", storedStatus());
         when(client.query(anyString())).thenReturn(OK);
-        assertEquals(SUCCESS, service.reconcile(requestId(), client, 1).status());
+        assertEquals(SUCCESS, execute().status());
         verify(client).send(requestId(), "p");
         verify(client).query(requestId());
     }
 
     @Test
-    void lateQueryCannotOverwriteANewerUnknownAttempt() throws Exception {
+    void concurrentManualReviewCannotHideSendSuccess() throws Exception {
+        when(client.query(anyString())).thenCallRealMethod();
+        when(client.send(anyString(), eq("p"))).thenAnswer(call -> {
+            // 模拟发送还没返回时，另一台机器先查询了同一步骤。
+            assertEquals(MANUAL, execute().status());
+            return OK;
+        });
+        assertEquals(OK, execute());
+        assertEquals("SUCCESS", storedStatus());
+        verify(client).send(requestId(), "p");
+    }
+
+    @Test
+    void lateQueryCannotOverwriteANewerPendingAttempt() throws Exception {
         var entered = new CountDownLatch(1);
         var release = new CountDownLatch(1);
-        when(client.send(anyString(), eq("p"))).thenReturn(PENDING);
+        when(client.send(anyString(), eq("p"))).thenReturn(UNCONFIRMED);
         when(client.query(anyString())).thenAnswer(call -> {
             entered.countDown();
             assertTrue(release.await(10, TimeUnit.SECONDS));
             return new DeliveryResult(FAILED, null, "旧请求失败");
-        }).thenReturn(REJECTED, PENDING, PENDING);
+        }).thenReturn(REJECTED, UNCONFIRMED, UNCONFIRMED);
         try (var pool = Executors.newSingleThreadExecutor()) {
             Future<DeliveryStatus> slow = pool.submit(() -> execute().status());
             try {
                 assertTrue(entered.await(5, TimeUnit.SECONDS));
                 assertEquals(RETRYABLE, execute().status());
-                assertEquals(UNKNOWN, execute().status());
+                assertEquals(PENDING, execute().status());
             } finally {
                 release.countDown();
             }
-            assertEquals(UNKNOWN, slow.get(5, TimeUnit.SECONDS));
+            assertEquals(PENDING, slow.get(5, TimeUnit.SECONDS));
         }
-        assertEquals("UNKNOWN", storedStatus());
-        assertEquals(PENDING, execute());
+        assertEquals("PENDING", storedStatus());
+        assertEquals(UNCONFIRMED, execute());
         verify(client, times(2)).send(requestId(), "p");
     }
 

@@ -16,13 +16,13 @@ public interface DeliveryRecordMapper {
             response_result AS responseResult, status, attempts, last_error AS lastError
             """;
 
-    /** 首次发送前登记为 IN_FLIGHT，尝试次数从 1 开始。 */
+    /** 首次发送前登记为 PENDING，尝试次数从 1 开始。 */
     @Insert("""
             INSERT INTO delivery_records
                 (request_id, business_id, step_no, action_type, channel, request_params,
                  response_result, status, attempts, last_error, created_time, updated_time)
             VALUES (#{requestId}, #{businessId}, #{stepNo}, #{actionType}, #{channel}, #{requestParams},
-                    NULL, 'IN_FLIGHT', 1, NULL, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))
+                    NULL, 'PENDING', 1, NULL, UTC_TIMESTAMP(3), UTC_TIMESTAMP(3))
             """)
     int insert(@Param("requestId") String requestId, @Param("businessId") String businessId,
                @Param("stepNo") int stepNo, @Param("actionType") String actionType,
@@ -37,7 +37,7 @@ public interface DeliveryRecordMapper {
     /** 只有明确未受理的请求可以登记下一次发送，清空旧响应与错误。 */
     @Update("""
             UPDATE delivery_records
-            SET status = 'IN_FLIGHT', attempts = attempts + 1, response_result = NULL, last_error = NULL,
+            SET status = 'PENDING', attempts = attempts + 1, response_result = NULL, last_error = NULL,
                 updated_time = UTC_TIMESTAMP(3)
             WHERE request_id = #{requestId} AND status = 'RETRYABLE' AND attempts = #{expectAttempts}
             """)
@@ -47,9 +47,9 @@ public interface DeliveryRecordMapper {
     @Update("""
             UPDATE delivery_records
             SET status = #{result.status},
-                response_result = CASE WHEN #{result.status} IN ('UNKNOWN', 'MANUAL')
+                response_result = CASE WHEN #{result.status} IN ('PENDING', 'MANUAL')
                     THEN COALESCE(#{result.responseResult}, response_result) ELSE #{result.responseResult} END,
-                last_error = CASE WHEN #{result.status} IN ('UNKNOWN', 'MANUAL')
+                last_error = CASE WHEN #{result.status} IN ('PENDING', 'MANUAL')
                     THEN COALESCE(#{result.lastError}, last_error) ELSE #{result.lastError} END,
                 updated_time = UTC_TIMESTAMP(3)
             WHERE request_id = #{requestId}

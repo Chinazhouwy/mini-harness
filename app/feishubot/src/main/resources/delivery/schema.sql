@@ -6,7 +6,7 @@ CREATE TABLE IF NOT EXISTS delivery_records (
   channel VARCHAR(100) NOT NULL COMMENT '投递渠道标识',
   request_params TEXT NOT NULL COMMENT '请求参数（序列化文本）',
   response_result TEXT NULL COMMENT '渠道响应结果（历史响应）',
-  status VARCHAR(24) NOT NULL COMMENT '状态：IN_FLIGHT/SUCCESS/FAILED/RETRYABLE/UNKNOWN/MANUAL',
+  status VARCHAR(24) NOT NULL COMMENT '状态：PENDING/SUCCESS/FAILED/RETRYABLE/MANUAL',
   attempts INT NOT NULL COMMENT '发送前登记的次数，包含登记后未发出的尝试',
   last_error VARCHAR(1000) NULL COMMENT '最近一次错误（IO异常仅保存类别，最长1000字符）',
   created_time DATETIME(3) NOT NULL COMMENT '创建时间(UTC)',

@@ -8,7 +8,7 @@ public final class DeliveryExampleRecords implements DeliveryRecordMapper {
     public int insert(String requestId, String businessId, int stepNo, String actionType,
                       String channel, String requestParams) {
         row = new DeliveryRecord(requestId, businessId, stepNo, actionType, channel, requestParams,
-                null, DeliveryStatus.IN_FLIGHT, 1, null);
+                null, DeliveryStatus.PENDING, 1, null);
         return 1;
     }
 
