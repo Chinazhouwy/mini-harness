@@ -71,4 +71,10 @@ mvn test
 mvn -Dgroups=live -DexcludedGroups= -Dtest=TaskEngineMySqlTest test
 ```
 
+已有投递记录的环境升级前，先停掉旧版执行机，将旧状态统一为待确认。新库无需执行。
+
+```sql
+UPDATE delivery_records SET status = 'PENDING' WHERE status IN ('IN_FLIGHT', 'UNKNOWN');
+```
+
 投递集成测试 `DeliveryMySqlTest` 使用本机专用空库 `delivery_test`。设置 `DELIVERY_TEST_URL`（`jdbc:mysql://127.0.0.1:端口/delivery_test`）、`DELIVERY_TEST_USER` 和 `DELIVERY_TEST_PASSWORD`，将上述命令的测试类名替换为 `DeliveryMySqlTest`。
