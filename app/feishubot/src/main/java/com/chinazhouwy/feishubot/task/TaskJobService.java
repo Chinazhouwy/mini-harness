@@ -53,16 +53,22 @@ public class TaskJobService {
      * 使用 READ_COMMITTED 避免 RR 下的间隙锁，返回含新任期快照。
      */
     @Transactional(isolation = Isolation.READ_COMMITTED)
-    public TaskJob claim(String workerId) {
-        String id = mapper.lockExpiredRunning();
-        if (id == null) {
-            id = mapper.lockDueWaiting();
-        }
+    public TaskJob getTask(String workerId) {
+        // TODO: 后续优化，这里的获取任务的策略
+        String id = getNextTask();
         if (id == null) {
             return null;
         }
         mapper.claimUpdate(id, workerId, leaseMillis);
         return mapper.selectSnapshot(id);
+    }
+
+    private String getNextTask() {
+        String id = mapper.lockExpiredRunning();
+        if (id == null) {
+            id = mapper.lockDueWaiting();
+        }
+        return id;
     }
 
     @Transactional

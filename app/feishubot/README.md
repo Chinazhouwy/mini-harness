@@ -10,7 +10,7 @@
 mvn -f app/feishubot/pom.xml clean verify
 ```
 
-需要 Maven 能解析 [根 POM](../../pom.xml) 指定的 AgentScope 快照。默认构建排除 `live` 测试，构建成功仅验证编译和打包。真实 MySQL 测试见下文。
+需要 Maven 能解析 [根 POM](../../pom.xml) 指定的 AgentScope 快照。默认构建运行三个基础示例，排除需要连接 MySQL 的 `live` 测试。
 
 ## 连接飞书
 
@@ -42,6 +42,20 @@ java -jar app/feishubot/target/feishubot-0.1.0.jar
 - JSON 会话状态可以接续历史。能否从某次工具调用中断处恢复，需要单独验证。对已发送但响应丢失的消息，不能仅凭本地状态认定发送失败。
 - 监控事件用于观察和排查。它们没有承担多实例抢占、执行权隔离或外部业务去重职责。
 
+## 基础用法
+
+先看每个示例里的 `@Test` 方法，再看下面的业务实现。
+
+- [TaskExampleTest](src/test/java/com/chinazhouwy/feishubot/task/TaskExampleTest.java) 提交通知，手动触发一次轮询，由 `PrintNotice` 处理并返回成功。
+- [DeliveryExampleTest](src/test/java/com/chinazhouwy/feishubot/delivery/DeliveryExampleTest.java) 对同一订单的第 10 步调用两次，模拟短信只发送一次。
+- [SmsNoticeExampleTest](src/test/java/com/chinazhouwy/feishubot/business/SmsNoticeExampleTest.java) 用业务处理器串联调度和投递，发送超时后再次调度只查询原流水。
+
+三个示例都可在 IDE 中直接运行。使用内存数据和模拟短信渠道，无需启动 MySQL 或配置环境变量。在 `app/feishubot` 目录运行全部示例：
+
+```bash
+mvn test
+```
+
 ## 分布式任务调度
 
 `task` 包只负责数据库调度。原有 `schedule` 包继续处理飞书 JSON 定时任务。新版[建表脚本](src/main/resources/task/schema.sql)适用于空库，无法升级旧三表结构。旧库未迁移前保持轮询关闭。
@@ -56,3 +70,5 @@ java -jar app/feishubot/target/feishubot-0.1.0.jar
 ```bash
 mvn -Dgroups=live -DexcludedGroups= -Dtest=TaskEngineMySqlTest test
 ```
+
+投递集成测试 `DeliveryMySqlTest` 使用本机专用空库 `delivery_test`。设置 `DELIVERY_TEST_URL`（`jdbc:mysql://127.0.0.1:端口/delivery_test`）、`DELIVERY_TEST_USER` 和 `DELIVERY_TEST_PASSWORD`，将上述命令的测试类名替换为 `DeliveryMySqlTest`。

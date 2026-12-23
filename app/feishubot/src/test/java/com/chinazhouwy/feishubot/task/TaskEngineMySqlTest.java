@@ -117,7 +117,7 @@ class TaskEngineMySqlTest {
         String id = submit("t", null);
         assertThat(jdbc.queryForObject("SELECT max_execute_count FROM task_jobs WHERE id = ?", Integer.class, id))
                 .isEqualTo(3);
-        TaskJob job = service.claim("w1");
+        TaskJob job = service.getTask("w1");
         assertThat(job).isNotNull();
         assertThat(job.id()).isEqualTo(id);
         assertThat(job.executeCount()).isEqualTo(1);
@@ -139,7 +139,7 @@ class TaskEngineMySqlTest {
                 String worker = "w" + i;
                 fs.add(pool.submit(() -> {
                     barrier.await(10, TimeUnit.SECONDS);
-                    return service.claim(worker);
+                    return service.getTask(worker);
                 }));
             }
             for (Future<TaskJob> f : fs) {
@@ -163,7 +163,7 @@ class TaskEngineMySqlTest {
     @Test
     void 同一worker过期后接管且旧任期回写被拒() {
         String id = submit("t", null);
-        TaskJob old = service.claim("w1");
+        TaskJob old = service.getTask("w1");
         assertThat(old).isNotNull();
         assertThat(old.id()).isEqualTo(id);
         expireLease(id);
@@ -171,7 +171,7 @@ class TaskEngineMySqlTest {
         assertThat(service.finish(old, TaskHandler.TaskResult.SUCCESS)).isFalse();
         assertThat(jdbc.queryForObject("SELECT status FROM task_jobs WHERE id = ?", String.class, id))
                 .isEqualTo("RUNNING");
-        TaskJob next = service.claim("w1");
+        TaskJob next = service.getTask("w1");
         assertThat(next).isNotNull();
         assertThat(next.id()).isEqualTo(id);
         assertThat(next.fencingToken()).isEqualTo(old.fencingToken() + 1);
@@ -186,12 +186,12 @@ class TaskEngineMySqlTest {
     @Test
     void 异worker过期后接管() {
         String id = submit("t", null);
-        TaskJob old = service.claim("w1");
+        TaskJob old = service.getTask("w1");
         assertThat(old).isNotNull();
         expireLease(id);
         assertThat(service.renew(old)).isFalse();
         assertThat(service.finish(old, TaskHandler.TaskResult.FAILED)).isFalse();
-        TaskJob next = service.claim("w2");
+        TaskJob next = service.getTask("w2");
         assertThat(next).isNotNull();
         assertThat(next.id()).isEqualTo(id);
         assertThat(next.workerId()).isEqualTo("w2");
@@ -206,13 +206,13 @@ class TaskEngineMySqlTest {
     @Test
     void 重试回到WAITING且耗尽交由扫描() {
         String id = submit("t", 2);
-        TaskJob first = service.claim("w1");
+        TaskJob first = service.getTask("w1");
         assertThat(first).isNotNull();
         assertThat(service.finish(first, TaskHandler.TaskResult.RETRY)).isTrue();
         assertThat(jdbc.queryForObject("SELECT status FROM task_jobs WHERE id = ?", String.class, id)).isEqualTo("WAITING");
         assertThat(jdbc.queryForObject("SELECT execute_count FROM task_jobs WHERE id = ?", Integer.class, id)).isEqualTo(1);
         expireNext(id);
-        TaskJob second = service.claim("w1");
+        TaskJob second = service.getTask("w1");
         assertThat(second).isNotNull();
         assertThat(second.executeCount()).isEqualTo(2);
         assertThat(service.finish(second, TaskHandler.TaskResult.RETRY)).isTrue();
@@ -226,7 +226,7 @@ class TaskEngineMySqlTest {
     @Test
     void 耗尽扫描不误伤有效运行任务() {
         String id = submit("t", 1);
-        TaskJob job = service.claim("w1");
+        TaskJob job = service.getTask("w1");
         assertThat(job).isNotNull();
         service.failExhausted(100);
         assertThat(jdbc.queryForObject("SELECT status FROM task_jobs WHERE id = ?", String.class, id)).isEqualTo("RUNNING");
@@ -238,7 +238,7 @@ class TaskEngineMySqlTest {
     @Test
     void 续租延长租约且需匹配任期() {
         String id = submit("t", null);
-        TaskJob job = service.claim("w1");
+        TaskJob job = service.getTask("w1");
         assertThat(job).isNotNull();
         jdbc.update("UPDATE task_jobs SET lease_expires_time = UTC_TIMESTAMP(3) + INTERVAL 5 SECOND WHERE id = ?", id);
         long before = jdbc.queryForObject(
@@ -302,8 +302,8 @@ class TaskEngineMySqlTest {
         created.addAll(List.of(defaultId, explicitId, futureId));
         assertThat(jdbc.queryForObject("SELECT max_execute_count FROM task_jobs WHERE id = ?", Integer.class, defaultId)).isEqualTo(7);
         assertThat(jdbc.queryForObject("SELECT max_execute_count FROM task_jobs WHERE id = ?", Integer.class, explicitId)).isEqualTo(2);
-        assertThat(List.of(service.claim("w1").id(), service.claim("w2").id()))
+        assertThat(List.of(service.getTask("w1").id(), service.getTask("w2").id()))
                 .containsExactlyInAnyOrder(defaultId, explicitId);
-        assertThat(service.claim("w3")).isNull();
+        assertThat(service.getTask("w3")).isNull();
     }
 }

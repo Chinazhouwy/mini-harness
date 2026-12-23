@@ -83,7 +83,8 @@ public class TaskEngine {
             }
             TaskJob job;
             try {
-                job = service.claim(workerId);
+                // 获取任务
+                job = service.getTask(workerId);
             } catch (RuntimeException e) {
                 permits.release();
                 log.error("领取异常", e);

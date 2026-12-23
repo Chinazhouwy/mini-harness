@@ -3,6 +3,7 @@ package com.chinazhouwy.feishubot.delivery;
 import java.io.IOException;
 import java.util.UUID;
 
+import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DuplicateKeyException;
@@ -27,8 +28,11 @@ public class DeliveryService {
     public DeliveryResult execute(String businessId, int stepNo, String actionType,
                                   String requestParams, DeliveryClient client) {
         String channel = client.channel();
-        if (businessId == null || businessId.isBlank() || actionType == null || actionType.isBlank()
-                || requestParams == null || channel == null || channel.isBlank()) {
+        if (StringUtils.isBlank(businessId)
+                || StringUtils.isBlank(actionType)
+                || requestParams == null
+                || StringUtils.isBlank(channel)
+           ) {
             throw new IllegalArgumentException("参数不能为空");
         }
         DeliveryRecord rec = mapper.findByBusinessStep(businessId, stepNo);
@@ -72,9 +76,9 @@ public class DeliveryService {
             throw new IllegalArgumentException("步骤参数不一致:" + rec.businessId() + "#" + rec.stepNo());
         }
         return switch (rec.status()) {
-            case RETRYABLE -> retry(rec, client);
-            case UNKNOWN -> query(rec.requestId(), rec.attempts(), client);
-            case IN_FLIGHT, SUCCESS, FAILED, MANUAL -> toResult(rec);
+            case RETRYABLE -> retry(rec, client); // 上次失败了，可以重试
+            case UNKNOWN -> query(rec.requestId(), rec.attempts(), client); // 对方返回的结果未知，如果对方有查询接口，可以查询
+            case IN_FLIGHT, SUCCESS, FAILED, MANUAL -> toResult(rec); // 直接返回结果
         };
     }
 
