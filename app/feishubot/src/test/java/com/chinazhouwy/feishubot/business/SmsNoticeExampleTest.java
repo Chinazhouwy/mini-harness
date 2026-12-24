@@ -9,6 +9,7 @@ import com.chinazhouwy.feishubot.task.TaskEngine;
 import com.chinazhouwy.feishubot.task.TaskHandler;
 import com.chinazhouwy.feishubot.task.TaskJob;
 import com.chinazhouwy.feishubot.task.TaskJobService;
+import com.chinazhouwy.feishubot.task.TaskPlanService;
 import com.chinazhouwy.feishubot.task.TaskHandler.TaskResult;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
@@ -53,11 +54,12 @@ class SmsNoticeExampleTest {
         var first = new TaskJob("T1", "SEND_SMS", "ORDER001", "worker", 1L, 1);
         var retry = new TaskJob("T1", "SEND_SMS", "ORDER001", "worker", 2L, 2);
         TaskJobService tasks = mock(TaskJobService.class);
-        when(tasks.getTask("worker")).thenReturn(first, retry);
+        when(tasks.getTasks("worker", 1)).thenReturn(List.of(first)).thenReturn(List.of(retry));
         when(tasks.finish(any(), any())).thenReturn(true);
 
         // 每轮只领一个任务，手动触发两轮调度。
-        var engine = new TaskEngine(tasks, List.of(handler), 2, 1, 100, 1000, 30000, "worker");
+        var engine = new TaskEngine(tasks, List.of(handler), 2, 1, 100, 1000, 30000, "worker",
+                mock(TaskPlanService.class), 0);
         try {
             engine.poll(); // 发送超时，第一次查询仍未知
             verify(tasks, timeout(3000)).finish(first, TaskResult.RETRY);

@@ -11,8 +11,9 @@ class TaskExampleTest {
     @Test
     void 提交并执行一条通知任务() {
         TaskJobMapper mapper = mock(TaskJobMapper.class);
-        TaskJobService service = new TaskJobService(mapper, 30000, 1000, 3);
-        TaskEngine engine = new TaskEngine(service, List.of(new PrintNotice()), 1, 1, 10, 1000, 30000, "worker");
+        TaskJobService service = new TaskJobService(mapper, 30000, 300000, 1000, 3);
+        TaskEngine engine = new TaskEngine(service, List.of(new PrintNotice()), 1, 1, 10, 1000, 30000, "worker",
+                mock(TaskPlanService.class), 0);
 
         try {
             // 最多执行 3 次，null 表示立即可领取。
@@ -20,8 +21,8 @@ class TaskExampleTest {
 
             // 用内存中的任务模拟数据库返回的领取结果。
             TaskJob job = new TaskJob(id, "PRINT_NOTICE", "您的订单已支付", "worker", 1L, 1);
-            when(mapper.lockDueWaiting()).thenReturn(id);
-            when(mapper.selectSnapshot(id)).thenReturn(job);
+            when(mapper.lockDueWaitingBatch("worker", 1)).thenReturn(List.of(id));
+            when(mapper.selectSnapshots(List.of(id))).thenReturn(List.of(job));
             when(mapper.finish(job, "SUCCESS", 1000L)).thenReturn(1);
 
             // 应用中由 Spring 定时触发，这里手动执行一轮。

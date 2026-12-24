@@ -8,6 +8,7 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -16,7 +17,10 @@ import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.ScheduledExecutorService;
+import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 
 /** 调度本实例的任务领取、执行、续租和结果回写。 */
 @Component
@@ -27,11 +31,13 @@ public class TaskEngine {
 
     // 在短事务中领取任务、续租和更新状态。
     private final TaskJobService service;
+    // 按计划生成待执行的未来任务。
+    private final TaskPlanService plans;
     // 按任务类型查找业务处理器，启动时完成注册。
     private final Map<String, TaskHandler> handlers = new HashMap<>();
     // 待续租的任务快照包含任期号，旧线程结束时不会移除新任期的快照。
     private final Set<TaskJob> active = ConcurrentHashMap.newKeySet();
-    // 本实例可用的执行名额，领取前占用，执行结束后归还。
+    // 本实例可用的执行名额，提交前占用，执行结束后归还。
     private final Semaphore permits;
     // 每个任务使用一个虚拟线程执行。
     private final ExecutorService workers;
@@ -41,6 +47,11 @@ public class TaskEngine {
     private final int scanLimit;
     // 当前执行实例的标识，未配置时在启动时生成。
     private final String workerId;
+    // 未来任务的预留窗口毫秒数，0 表示关闭预留。
+    private final long prefetchMillis;
+    // 单个本地定时器，在最近一次未来任务到期时唤醒批量领取。
+    private final ScheduledExecutorService scheduler;
+    private ScheduledFuture<?> wakeupFuture;
 
     /** 校验调度参数并注册处理器，每种任务类型只能对应一个处理器。 */
     public TaskEngine(TaskJobService service, List<TaskHandler> handlerList,
@@ -49,7 +60,9 @@ public class TaskEngine {
                       @Value("${miniharness.task.scan-limit:100}") int scanLimit,
                       @Value("${miniharness.task.heartbeat-interval-millis:10000}") long heartbeatIntervalMillis,
                       @Value("${miniharness.task.lease-millis:30000}") long leaseMillis,
-                      @Value("${miniharness.task.worker-id:}") String workerId) {
+                      @Value("${miniharness.task.worker-id:}") String workerId,
+                      TaskPlanService plans,
+                      @Value("${miniharness.task.prefetch-millis:30000}") long prefetchMillis) {
         if (handlerList.isEmpty()) {
             throw new IllegalArgumentException("handlerList 不能为空");
         }
@@ -59,7 +72,14 @@ public class TaskEngine {
         if (heartbeatIntervalMillis <= 0 || heartbeatIntervalMillis >= leaseMillis) {
             throw new IllegalArgumentException("heartbeat-interval-millis 必须大于0且小于 lease-millis");
         }
+        if (prefetchMillis < 0) {
+            throw new IllegalArgumentException("prefetch-millis 不能为负数");
+        }
+        if (plans == null) {
+            throw new IllegalArgumentException("plans 不能为空");
+        }
         this.service = service;
+        this.plans = plans;
         for (TaskHandler h : handlerList) {
             if (handlers.putIfAbsent(h.taskType(), h) != null) {
                 throw new IllegalArgumentException("重复的处理器 taskType: " + h.taskType());
@@ -71,29 +91,37 @@ public class TaskEngine {
         this.workerId = workerId.isBlank()
                 ? "worker-" + UUID.randomUUID()
                 : workerId;
+        this.prefetchMillis = prefetchMillis;
         this.workers = Executors.newVirtualThreadPerTaskExecutor();
+        this.scheduler = Executors.newSingleThreadScheduledExecutor(
+                Thread.ofPlatform().daemon().name("task-engine-wakeup").factory());
     }
 
-    /** 先取得本地执行名额再领取任务，避免任务排队时消耗租约。 */
+    /** 同步生成计划，批量领取并执行到期任务，再预留未来任务并安排本地唤醒。 */
     @Scheduled(fixedDelayString = "${miniharness.task.poll-interval-millis:1000}")
-    public void poll() {
-        for (int i = 0; i < batchSize; i++) {
-            if (!permits.tryAcquire()) {
-                return;
-            }
-            TaskJob job;
-            try {
-                // 获取任务
-                job = service.getTask(workerId);
-            } catch (RuntimeException e) {
-                permits.release();
-                log.error("领取异常", e);
-                return;
-            }
-            if (job == null) {
-                permits.release();
-                return;
-            }
+    public synchronized void poll() {
+        if (scheduler.isShutdown()) {
+            return;
+        }
+        try {
+            plans.generate(scanLimit, prefetchMillis);
+        } catch (RuntimeException e) {
+            log.error("生成任务计划异常", e);
+        }
+        claimAndExecute();
+        if (prefetchMillis > 0) {
+            scheduleWakeup(service.prefetch(workerId, batchSize, prefetchMillis));
+        }
+    }
+
+    /** poll 串行领取，期间其他线程只会归还名额。仅为实际领到的任务占用名额。 */
+    private void claimAndExecute() {
+        int limit = Math.min(batchSize, permits.availablePermits());
+        if (limit == 0) {
+            return;
+        }
+        for (TaskJob job : service.getTasks(workerId, limit)) {
+            permits.acquireUninterruptibly();
             active.add(job);
             try {
                 workers.execute(() -> execute(job));
@@ -103,6 +131,27 @@ public class TaskEngine {
                 throw e;
             }
         }
+    }
+
+    /** 仅保留最近一次未来唤醒。即使提前醒来，领取 SQL 仍会校验数据库时间。 */
+    private void scheduleWakeup(Long delayMillis) {
+        if (delayMillis == null) {
+            return;
+        }
+        if (wakeupFuture != null) {
+            long remaining = wakeupFuture.getDelay(TimeUnit.MILLISECONDS);
+            if (remaining > 0 && remaining <= delayMillis) {
+                return;
+            }
+            wakeupFuture.cancel(false);
+        }
+        wakeupFuture = scheduler.schedule(() -> {
+            try {
+                poll();
+            } catch (RuntimeException e) {
+                log.error("定时唤醒执行异常", e);
+            }
+        }, delayMillis, TimeUnit.MILLISECONDS);
     }
 
     /** 在领取事务外调用业务处理器。缺少处理器时标记失败，处理器抛出异常时请求重试。 */
@@ -140,17 +189,19 @@ public class TaskEngine {
         }
     }
 
-    /** 逐个续租。明确被拒时移出续租集合，发生异常时保留到下一轮再试。 */
+    /** 对 active 快照批量续租。明确失效的旧快照移出，异常时全部保留到下一轮再试。 */
     @Scheduled(fixedDelayString = "${miniharness.task.heartbeat-interval-millis:10000}")
     public void heartbeat() {
-        for (TaskJob job : active) {
-            try {
-                if (!service.renew(job)) {
-                    active.remove(job);
-                }
-            } catch (RuntimeException e) {
-                log.error("续租异常 id={} token={}", job.id(), job.fencingToken(), e);
+        List<TaskJob> snapshot = new ArrayList<>(active);
+        if (snapshot.isEmpty()) {
+            return;
+        }
+        try {
+            for (TaskJob failed : service.renewBatch(snapshot)) {
+                active.remove(failed);
             }
+        } catch (RuntimeException e) {
+            log.error("批量续租异常 count={}", snapshot.size(), e);
         }
     }
 
@@ -163,9 +214,10 @@ public class TaskEngine {
         }
     }
 
-    /** 应用关闭时尝试中断执行中的任务，并清空本地续租集合。 */
+    /** 应用关闭时停止定时唤醒、中断执行中的任务，并清空本地续租集合。 */
     @PreDestroy
-    public void shutdown() {
+    public synchronized void shutdown() {
+        scheduler.shutdownNow();
         workers.shutdownNow();
         active.clear();
     }
