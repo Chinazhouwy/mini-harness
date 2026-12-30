@@ -131,11 +131,11 @@ public class FeishuBotListener {
                         LogSanitizer.maskId(openId), LogSanitizer.maskId(chatId), messageId);
                 return;
             }
-            if (!"text".equals(message.getMessageType())) {
-                log.info("忽略非文本消息 type={} messageId={}", message.getMessageType(), messageId);
+            if (!FeishuMessageCodec.isSupportedMessageType(message.getMessageType())) {
+                log.info("忽略暂不支持的消息类型 type={} messageId={}", message.getMessageType(), messageId);
                 return;
             }
-            String text = FeishuMessageCodec.extractText(message.getContent());
+            String text = FeishuMessageCodec.extractMessageText(message.getMessageType(), message.getContent());
             if (text == null || text.isBlank() || chatId == null || chatId.isBlank()) {
                 return;
             }

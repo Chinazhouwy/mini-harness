@@ -196,6 +196,16 @@ class FeishuGatewayAndQuantTest {
     }
 
     @Test
+    void feishuCodecExtractsPostRichTextBothFlatAndLocalized() {
+        String flatPost = "{\"title\":\"\",\"content\":[[{\"tag\":\"text\",\"text\":\"目前有哪些策略在运行\"}]]}";
+        assertThat(FeishuMessageCodec.extractMessageText("post", flatPost)).isEqualTo("目前有哪些策略在运行");
+
+        String localizedPost = "{\"zh_cn\":{\"title\":\"回测请求\",\"content\":[[{\"tag\":\"text\",\"text\":\"帮我测 512890\"}],[{\"tag\":\"a\",\"text\":\"说明\",\"href\":\"https://example.com\"}]]}}";
+        assertThat(FeishuMessageCodec.extractMessageText("post", localizedPost))
+                .contains("回测请求").contains("帮我测 512890").contains("https://example.com");
+    }
+
+    @Test
     void listenerBlocksUnauthorizedSenderAndDeduplicatesMessageOffline() {
         AtomicInteger modelCalls = new AtomicInteger();
         Model stub = new Model() {
