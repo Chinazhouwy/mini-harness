@@ -93,4 +93,23 @@ public final class ScheduleTaskTool {
         }
         return ToolResultBlock.success("已停止定时任务 " + id + "。后续不会再触发，已开始的这次执行可以跑完。");
     }
+
+    @Tool(name = "list_tasks", readOnly = true,
+            description = "查询当前飞书聊天中已启用的定时任务列表，返回任务 ID、cron 表达式、时区和指令内容。")
+    public ToolResultBlock listTasks(RuntimeContext context) {
+        ChatTarget target = context == null ? null : context.get(ChatTarget.class);
+        if (target == null) {
+            return ToolResultBlock.error("当前上下文缺少会话目标，无法查询定时任务。");
+        }
+        var activeTasks = scheduler.list().stream()
+                .filter(task -> task.botId().equals(target.botId()) && task.chatId().equals(target.chatId()))
+                .toList();
+        if (activeTasks.isEmpty()) {
+            return ToolResultBlock.success("当前聊天没有正在启用的定时任务。");
+        }
+        String summary = activeTasks.stream()
+                .map(t -> "- " + t.taskId() + "｜cron=`" + t.cron() + "`（" + t.zoneId() + "）｜" + t.instruction())
+                .collect(Collectors.joining("\n"));
+        return ToolResultBlock.success("当前聊天已启用 " + activeTasks.size() + " 个定时任务：\n" + summary);
+    }
 }

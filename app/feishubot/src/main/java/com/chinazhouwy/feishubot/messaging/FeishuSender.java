@@ -1,5 +1,6 @@
 package com.chinazhouwy.feishubot.messaging;
 
+import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lark.oapi.Client;
 import com.lark.oapi.service.im.v1.enums.MsgTypeEnum;
 import com.lark.oapi.service.im.v1.enums.ReceiveIdTypeEnum;
@@ -7,12 +8,26 @@ import com.lark.oapi.service.im.v1.model.CreateMessageReq;
 import com.lark.oapi.service.im.v1.model.CreateMessageReqBody;
 import com.lark.oapi.service.im.v1.model.CreateMessageResp;
 import com.lark.oapi.service.im.v1.model.ext.MessageText;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
+import java.util.List;
+import java.util.Map;
 import java.util.Objects;
 import java.util.UUID;
+import java.util.regex.Pattern;
 
-/** 通过官方 SDK 把文本发回同一飞书会话；SDK 自行管理 tenant_access_token。 */
+/**
+ * 通过官方 SDK 将 AI 回复渲染为飞书 Card JSON 2.0（{@code interactive} + {@code markdown} 组件）发回原会话。
+ * 原生支持加粗、标题、代码块与 GFM 表格；若卡片接口返回非 0 状态码或超长，自动降级为纯文本保证不丢回复。
+ */
 public final class FeishuSender {
+    private static final Logger log = LoggerFactory.getLogger(FeishuSender.class);
+    private static final ObjectMapper JSON = new ObjectMapper();
+    private static final int MAX_CARD_MARKDOWN_CHARS = 24_000;
+    private static final Pattern LEADING_BOT_PREFIX = Pattern.compile("^【[^】]{1,16}】\\s*");
+    private static final Pattern BOLD_WITH_PADDING = Pattern.compile("\\*\\*\\s*([^\\n*]+?)\\s*\\*\\*");
+
     private final Delivery delivery;
 
     public FeishuSender(Client client) {
@@ -30,26 +45,72 @@ public final class FeishuSender {
         delivery.send(chatId, safeText);
     }
 
+    /** 将模型回复规范化为飞书 Card JSON 2.0，去除多余机器人前缀并修正模型常见加粗空格瑕疵。 */
+    static String normalizeMarkdown(String raw) {
+        String stripped = LEADING_BOT_PREFIX.matcher(raw.strip()).replaceFirst("");
+        // 修正 LLM 偶尔输出 `**1. 标题 **`（末尾带空格导致飞书不识别加粗）的情况。
+        return BOLD_WITH_PADDING.matcher(stripped).replaceAll("**$1**");
+    }
+
+    static String buildCardJson(String rawText) {
+        String markdown = normalizeMarkdown(rawText);
+        Map<String, Object> card = Map.of(
+                "schema", "2.0",
+                "config", Map.of(
+                        "wide_screen_mode", true,
+                        "update_multi", true
+                ),
+                "body", Map.of(
+                        "elements", List.of(
+                                Map.of(
+                                        "tag", "markdown",
+                                        "content", markdown
+                                )
+                        )
+                )
+        );
+        try {
+            return JSON.writeValueAsString(card);
+        } catch (Exception e) {
+            throw new IllegalStateException("序列化飞书卡片 JSON 失败", e);
+        }
+    }
+
     private static void sendViaClient(Client client, String chatId, String safeText) throws Exception {
+        if (safeText.length() <= MAX_CARD_MARKDOWN_CHARS) {
+            String cardJson = buildCardJson(safeText);
+            CreateMessageResp cardResp = createMessage(client, chatId, MsgTypeEnum.MSG_TYPE_INTERACTIVE, cardJson);
+            if (cardResp != null && cardResp.success()) {
+                return;
+            }
+            String code = cardResp == null ? "null" : String.valueOf(cardResp.getCode());
+            String msg = cardResp == null ? "null response" : cardResp.getMsg();
+            log.warn("飞书交互卡片发送失败（code={}, msg={}），自动降级为纯文本", code, msg);
+        }
         String content = MessageText.newBuilder()
                 .text(FeishuMessageCodec.escapeJsonString(safeText))
                 .build();
-        CreateMessageReq req = CreateMessageReq.newBuilder()
-                .receiveIdType(ReceiveIdTypeEnum.CHAT_ID.getValue())
-                .createMessageReqBody(CreateMessageReqBody.newBuilder()
-                        .receiveId(chatId)
-                        .msgType(MsgTypeEnum.MSG_TYPE_TEXT.getValue())
-                        .content(content)
-                        .uuid(UUID.randomUUID().toString())
-                        .build())
-                .build();
-        CreateMessageResp resp = client.im().v1().message().create(req);
+        CreateMessageResp resp = createMessage(client, chatId, MsgTypeEnum.MSG_TYPE_TEXT, content);
         if (resp == null || !resp.success()) {
             String code = resp == null ? "null" : String.valueOf(resp.getCode());
             String msg = resp == null ? "null response" : resp.getMsg();
             String requestId = resp == null ? "" : resp.getRequestId();
             throw new IllegalStateException("飞书发送消息失败 code=" + code + ", msg=" + msg + ", requestId=" + requestId);
         }
+    }
+
+    private static CreateMessageResp createMessage(Client client, String chatId, MsgTypeEnum type, String content)
+            throws Exception {
+        CreateMessageReq req = CreateMessageReq.newBuilder()
+                .receiveIdType(ReceiveIdTypeEnum.CHAT_ID.getValue())
+                .createMessageReqBody(CreateMessageReqBody.newBuilder()
+                        .receiveId(chatId)
+                        .msgType(type.getValue())
+                        .content(content)
+                        .uuid(UUID.randomUUID().toString())
+                        .build())
+                .build();
+        return client.im().v1().message().create(req);
     }
 
     @FunctionalInterface

@@ -312,13 +312,13 @@ class AgentLifecycleAcceptanceTest {
             SchedTask task = tasks.getFirst();
 
             // 聊天入口应暴露 schedule_task / stop_task / quant_backtest。
-            assertThat(model.calls.get(0).toolNames()).contains("schedule_task", "stop_task", "quant_backtest");
+            assertThat(model.calls.get(0).toolNames()).contains("schedule_task", "stop_task", "list_tasks", "quant_backtest", "quant_strategies");
 
             // 触发定时执行。
             env.replyService().runScheduled(task);
             RecordedCall scheduledCall = model.calls.getLast();
             // 定时入口禁止暴露 schedule_task、stop_task 和 quant_backtest。
-            assertThat(scheduledCall.toolNames()).doesNotContain("schedule_task", "stop_task", "quant_backtest");
+            assertThat(scheduledCall.toolNames()).doesNotContain("schedule_task", "stop_task", "list_tasks", "quant_backtest", "quant_strategies");
             assertThat(scheduledCall.systemText()).contains("OWNER_PREF");
             // 定时执行历史按任务隔离，且结果准确投递回 chat_owner。
             assertThat(env.stateStore().exists("feishu-user", "main:task:" + task.taskId())).isTrue();

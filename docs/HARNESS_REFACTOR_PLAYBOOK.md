@@ -119,6 +119,7 @@
 1. **旧 JSON 目录编码差异（A6 测试当场捕获）**：`JsonFileAgentStateStore` 对包含冒号的 `main:chat_legacy` 使用无填充 `Base64.getUrlEncoder().withoutPadding()` 编码目录名，而非 URL percent-encoding。核对源码后将 `SqliteAgentStateStore.safeSegment/decodeSegment` 对齐，A6 立即通过。
 2. **AppCDS 训练绝对路径绑定（云端实测捕获）**：先在 `/opt/miniharness-feishubot.new` 训练 `application.jsa` 再 `mv` 成 `/opt/miniharness-feishubot`，JVM 启动会因路径变化跳过共享归档（`Required classpath entry does not exist`）。改为先切目录至最终路径 `/opt/miniharness-feishubot` 再训练，零告警加载，线上启动立省 2.55 秒。
 3. **systemd 优雅停机退出码**：Java 收到 `SIGTERM` 优雅完成所有 `@PreDestroy` 后退出码为 `143`（`128+15`），需在 unit 中声明 `SuccessExitStatus=143` 避免被 systemd 标记为 `failed`。
+4. **飞书纯文本不渲染 Markdown（实机飞书对话捕获）**：原 `FeishuSender` 发送 `msgType="text"` 导致 `**加粗**`、`` `代码` `` 与 Markdown 表格全露原始符号；已升级为飞书 **Card JSON 2.0（`interactive` + `schema: "2.0"` + `markdown`）** 并自动修正 LLM 输出的 `**标题 **` 多余空格，同时补齐 `list_tasks`、`quant_strategies`（直连 `127.0.0.1:8765/api/research`）和 `onP2MessageReadV1` 静默处理，线上实测飞书接口返回 `code=0, msg=success`。
 
 ---
 

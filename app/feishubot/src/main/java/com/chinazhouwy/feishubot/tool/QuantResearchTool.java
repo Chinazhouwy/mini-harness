@@ -15,47 +15,72 @@ import org.springframework.stereotype.Component;
 import java.io.ByteArrayOutputStream;
 import java.io.IOException;
 import java.net.StandardProtocolFamily;
+import java.net.URI;
 import java.net.UnixDomainSocketAddress;
+import java.net.http.HttpClient;
+import java.net.http.HttpRequest;
+import java.net.http.HttpResponse;
 import java.nio.ByteBuffer;
 import java.nio.channels.SocketChannel;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.security.MessageDigest;
+import java.time.Duration;
 import java.util.HexFormat;
 import java.util.Locale;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
 /**
- * R-004 公开市场 ETF 确定性量化回测只读工具（无实盘交易、无真实账户、无任意代码执行）。
- *
- * <p>支持两种隔离执行路径：
- * <ol>
- *   <li>Unix Domain Socket（如 {@code /run/quant-idea.sock}，基于 Java 21 {@link UnixDomainSocketAddress}，对接 {@code quant-idea@.service}）</li>
- *   <li>本地确定性 Python 回测引擎（通过 {@link QuantResearch#interpret} 解析参数后，清除 ARENA_LLM_* 环境变量再拉起 {@code research.ideas}）</li>
- * </ol>
- * 任何配置不符、参数不支持、行情缺口或引擎失败均如实返回错误，绝不伪造成功。
+ * R-004 公开市场 ETF 确定性量化回测与研究状态只读工具（无实盘交易、无真实账户、无任意代码执行）。
  */
 @Component
 public final class QuantResearchTool {
     private static final Logger log = LoggerFactory.getLogger(QuantResearchTool.class);
     private static final int MAX_IDEA_CHARS = 400;
     private static final ObjectMapper JSON = new ObjectMapper();
+    private static final HttpClient HTTP = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(4)).build();
 
     private final BacktestExecutor executor;
+    private final StrategyCatalogSupplier catalogSupplier;
 
     @Autowired
     public QuantResearchTool(
             @Value("${feishu.quant.socket-path:}") String socketPath,
             @Value("${feishu.quant.python-bin:}") String pythonBin,
-            @Value("${feishu.quant.workdir:}") String workdir) {
-        this(defaultExecutor(socketPath, pythonBin, workdir));
+            @Value("${feishu.quant.workdir:}") String workdir,
+            @Value("${feishu.quant.arena-url:}") String arenaUrl) {
+        this(defaultExecutor(socketPath, pythonBin, workdir), defaultCatalogSupplier(arenaUrl));
+    }
+
+    public QuantResearchTool(String socketPath, String pythonBin, String workdir) {
+        this(defaultExecutor(socketPath, pythonBin, workdir), defaultCatalogSupplier(""));
     }
 
     /** 离线单测可直接注入可控执行器，不触碰真实模型与本地 Python 引擎。 */
     public QuantResearchTool(BacktestExecutor executor) {
+        this(executor, () -> "");
+    }
+
+    public QuantResearchTool(BacktestExecutor executor, StrategyCatalogSupplier catalogSupplier) {
         this.executor = executor;
+        this.catalogSupplier = catalogSupplier;
+    }
+
+    @Tool(name = "quant_strategies", readOnly = true,
+            description = "查询云端研究工作台当前已部署的定时研究策略（如 grid-v1 / hold-v1 / reserve-v1 的调度状态、下次运行时间、数据截止日和历史回测收益）以及近期已保存的单次 ETF 回测记录。用户询问目前有哪些策略、哪些在运行或历史回测记录时调用。")
+    public ToolResultBlock listStrategies() {
+        try {
+            String raw = catalogSupplier.fetchJson();
+            if (raw == null || raw.isBlank()) {
+                return ToolResultBlock.error("当前未配置量化研究状态接口（feishu.quant.arena-url），无法读取云端策略列表。");
+            }
+            return ToolResultBlock.success(formatResearchCatalog(raw));
+        } catch (Exception e) {
+            log.warn("quant_strategies 查询失败: {}", e.getMessage());
+            return ToolResultBlock.error("读取云端研究策略列表失败：" + e.getMessage());
+        }
     }
 
     @Tool(name = "quant_backtest", readOnly = true,
@@ -85,6 +110,60 @@ public final class QuantResearchTool {
         }
     }
 
+    static String formatResearchCatalog(String rawJson) throws IOException {
+        JsonNode root = JSON.readTree(rawJson);
+        StringBuilder out = new StringBuilder();
+        JsonNode plans = root.path("plans");
+        out.append("### 定时研究策略计划（仅历史模拟与观察，无实盘下单）\n");
+        if (plans.isArray() && !plans.isEmpty()) {
+            for (JsonNode p : plans) {
+                String id = p.path("id").asText("-");
+                boolean timerOn = p.path("timer").asBoolean(false);
+                boolean runningNow = p.path("running").asBoolean(false);
+                String next = p.path("next").asText("-");
+                JsonNode st = p.path("status");
+                String state = st.path("state").asText("-");
+                String asOf = st.path("as_of").asText("-");
+                JsonNode pl = p.path("plan").path("plan");
+                String symbol = pl.path("symbol").asText("-");
+                String strategy = pl.path("strategy").asText("-");
+                JsonNode hist = p.path("history");
+                String histRange = hist.path("start").asText("-") + " ~ " + hist.path("end").asText("-");
+                JsonNode res10k = hist.path("results").path("10000");
+                String perf10k = res10k.isObject()
+                        ? String.format(Locale.ROOT, "1万期末 %.2f元 / 回撤 %.2f%% / 成交 %d次",
+                                res10k.path("final").asDouble(), res10k.path("drawdown_pct").asDouble(), res10k.path("trades").asInt())
+                        : "暂无历史结果";
+                out.append("- **").append(id).append("**（").append(symbol).append(" · ").append(strategy).append("）：")
+                        .append("定时器=").append(timerOn ? "已启用" : "已停用")
+                        .append("，当前执行中=").append(runningNow ? "是" : "否")
+                        .append("，下次触发=").append(next)
+                        .append("，数据状态=").append(state).append("（截止 ").append(asOf).append("）")
+                        .append("，区间 ").append(histRange).append("（").append(perf10k).append("）\n");
+            }
+        } else {
+            out.append("- 暂无已部署的定时研究计划。\n");
+        }
+        JsonNode ideas = root.path("ideas");
+        out.append("\n### 近期单次回测记录\n");
+        if (ideas.isArray() && !ideas.isEmpty()) {
+            int count = Math.min(ideas.size(), 8);
+            for (int i = 0; i < count; i++) {
+                JsonNode idea = ideas.get(i);
+                JsonNode s = idea.path("strategy");
+                JsonNode h = idea.path("hold");
+                out.append("- **").append(idea.path("title").asText("-")).append("**（")
+                        .append(idea.path("start").asText("-")).append(" ~ ").append(idea.path("end").asText("-")).append("）：")
+                        .append("策略 ").append(formatPct(s.path("gain"))).append("（期末 ").append(formatMoney(s.path("final")))
+                        .append("，回撤 ").append(formatPct(s.path("drawdown"))).append("） vs 持有 ")
+                        .append(formatPct(h.path("gain"))).append("（期末 ").append(formatMoney(h.path("final"))).append("）\n");
+            }
+        } else {
+            out.append("- 暂无单次回测记录。\n");
+        }
+        return out.toString().strip();
+    }
+
     private static String formatSuccess(BacktestOutcome.Success s) {
         return """
                 回测编号：%s
@@ -98,7 +177,6 @@ public final class QuantResearchTool {
                 s.buyHoldReturn(), s.note());
     }
 
-    /** 对相同规范化策略假设生成 24 位稳定十六进制 ID，便于幂等复用缓存结果。 */
     static String stableId(String idea) {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256").digest(idea.getBytes(StandardCharsets.UTF_8));
@@ -119,7 +197,6 @@ public final class QuantResearchTool {
         if (root.has("error") && !root.path("error").asText("").isBlank()) {
             return new BacktestOutcome.Failed(root.path("error").asText());
         }
-        // 1. 优先识别 my-quant research.ideas 标准输出结构：{title, start, end, capital, logic, strategy:{final,gain,drawdown,trades,costs}, hold:{...}}
         JsonNode data = root.has("result") && root.path("result").isObject() ? root.path("result") : root;
         if (data.has("strategy") && data.path("strategy").isObject() && data.has("hold") && data.path("hold").isObject()) {
             JsonNode st = data.path("strategy");
@@ -138,7 +215,6 @@ public final class QuantResearchTool {
                     data.path("id").asText(id), title, kind, range,
                     strategyRet, drawdown, cost, buyHold, note.strip());
         }
-        // 2. 兼容通用 reply / metrics 格式
         String text = root.path("reply").asText("");
         if (!text.isBlank()) {
             return new BacktestOutcome.Success(
@@ -170,8 +246,7 @@ public final class QuantResearchTool {
     private static String formatPct(JsonNode node) {
         if (node == null || node.isMissingNode() || node.isNull()) return "-";
         if (node.isNumber()) {
-            double v = node.asDouble();
-            return String.format(Locale.ROOT, "%+.2f%%", v);
+            return String.format(Locale.ROOT, "%+.2f%%", node.asDouble());
         }
         return node.asText("-");
     }
@@ -182,6 +257,21 @@ public final class QuantResearchTool {
             return String.format(Locale.ROOT, "%.2f 元", node.asDouble());
         }
         return node.asText("-");
+    }
+
+    private static StrategyCatalogSupplier defaultCatalogSupplier(String arenaUrl) {
+        if (arenaUrl == null || arenaUrl.isBlank()) {
+            return () -> "";
+        }
+        URI uri = URI.create(arenaUrl.trim());
+        return () -> {
+            HttpRequest req = HttpRequest.newBuilder(uri).timeout(Duration.ofSeconds(6)).GET().build();
+            HttpResponse<String> resp = HTTP.send(req, HttpResponse.BodyHandlers.ofString(StandardCharsets.UTF_8));
+            if (resp.statusCode() != 200) {
+                throw new IOException("策略接口返回 HTTP " + resp.statusCode());
+            }
+            return resp.body();
+        };
     }
 
     private static BacktestExecutor defaultExecutor(String socketPath, String pythonBin, String workdir) {
@@ -256,6 +346,11 @@ public final class QuantResearchTool {
     @FunctionalInterface
     public interface BacktestExecutor {
         BacktestOutcome execute(String id, String idea) throws Exception;
+    }
+
+    @FunctionalInterface
+    public interface StrategyCatalogSupplier {
+        String fetchJson() throws Exception;
     }
 
     public sealed interface BacktestOutcome permits BacktestOutcome.Success, BacktestOutcome.Unsupported, BacktestOutcome.Failed {

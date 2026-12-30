@@ -169,6 +169,33 @@ class FeishuGatewayAndQuantTest {
     }
 
     @Test
+    void feishuSenderBuildsCardV2JsonAndNormalizesMarkdown() {
+        String cardJson = FeishuSender.buildCardJson("【小飞】**1. 可用策略 **\n\n| 策略 | 说明 |\n|---|---|\n| `grid` | 网格 |");
+        assertThat(cardJson).contains("\"schema\":\"2.0\"")
+                .contains("\"tag\":\"markdown\"")
+                .contains("**1. 可用策略**")
+                .doesNotContain("【小飞】")
+                .contains("| `grid` | 网格 |");
+    }
+
+    @Test
+    void quantStrategiesToolFormatsArenaPlansAndIdeas() {
+        String sample = """
+                {"plans":[{"id":"grid-v1","timer":true,"running":false,"next":"Thu 2026-12-31 21:05:32 CST",
+                  "status":{"state":"stale","as_of":"2026-12-25"},
+                  "plan":{"plan":{"symbol":"sh512890","strategy":"grid"}},
+                  "history":{"start":"2019-04-22","end":"2026-12-25","results":{"10000":{"final":18437.16,"drawdown_pct":-14.87,"trades":286}}}}],
+                 "ideas":[{"id":"111111111111111111111111","title":"红利低波 512890 · 网格","start":"2021-12-27","end":"2026-12-25",
+                  "strategy":{"gain":46.25,"final":14625.38,"drawdown":-13.55},"hold":{"gain":56.65,"final":15665.02}}]}
+                """;
+        QuantResearchTool tool = new QuantResearchTool((id, idea) -> new QuantResearchTool.BacktestOutcome.Failed("unused"), () -> sample);
+        ToolResultBlock res = tool.listStrategies();
+        assertThat(res.getState()).isEqualTo(ToolResultState.SUCCESS);
+        assertThat(res.getOutput().toString())
+                .contains("grid-v1").contains("sh512890").contains("18437.16").contains("+46.25%");
+    }
+
+    @Test
     void listenerBlocksUnauthorizedSenderAndDeduplicatesMessageOffline() {
         AtomicInteger modelCalls = new AtomicInteger();
         Model stub = new Model() {

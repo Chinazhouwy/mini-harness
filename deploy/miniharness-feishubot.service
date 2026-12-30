@@ -27,6 +27,7 @@ ExecStart=/usr/lib/jvm/jre-21-konajdk/bin/java \
   -jar /opt/miniharness-feishubot/feishubot-0.1.0.jar \
   --feishu.db.path=/var/lib/miniharness-feishubot/data/miniharness.db \
   --feishu.quant.socket-path=/run/quant-idea.sock \
+  --feishu.quant.arena-url=http://127.0.0.1:8765/api/research \
   --server.address=127.0.0.1 \
   --server.port=8080
 Restart=on-failure

@@ -7,6 +7,7 @@ import com.lark.oapi.event.EventDispatcher;
 import com.lark.oapi.service.im.ImService;
 import com.lark.oapi.service.im.v1.model.EventMessage;
 import com.lark.oapi.service.im.v1.model.EventSender;
+import com.lark.oapi.service.im.v1.model.P2MessageReadV1;
 import com.lark.oapi.service.im.v1.model.P2MessageReceiveV1;
 import com.lark.oapi.service.im.v1.model.UserId;
 import jakarta.annotation.PostConstruct;
@@ -64,6 +65,12 @@ public class FeishuBotListener {
                     @Override
                     public void handle(P2MessageReceiveV1 event) {
                         workers.submit(() -> handleMessage(event));
+                    }
+                })
+                .onP2MessageReadV1(new ImService.P2MessageReadV1Handler() {
+                    @Override
+                    public void handle(P2MessageReadV1 event) {
+                        // 已读回执无需处理，静默消费避免 SDK 打印未注册处理器告警。
                     }
                 })
                 .build();
