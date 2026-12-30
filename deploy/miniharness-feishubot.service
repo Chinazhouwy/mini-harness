@@ -1,0 +1,46 @@
+[Unit]
+Description=MiniHarness Java Feishu AI Harness (Java 21 + AgentScope 2.1 + SQLite WAL)
+After=network-online.target quant-idea.socket
+Wants=network-online.target quant-idea.socket
+# 硬性防冲突：与旧 Python 版 quant-feishu.service 互斥，杜绝同一飞书 App 双 WebSocket 长连接
+Conflicts=quant-feishu.service
+
+[Service]
+Type=simple
+User=quant-feishu
+StateDirectory=miniharness-feishubot
+StateDirectoryMode=0700
+WorkingDirectory=/var/lib/miniharness-feishubot
+# 复用宿主机已加密的飞书凭据与模型配置，绝不在磁盘落明文密钥
+LoadCredentialEncrypted=quant-feishu
+LoadCredential=model.properties:/etc/miniharness-assistant/model.properties
+ExecStartPre=/bin/mkdir -p /var/lib/miniharness-feishubot/data /var/lib/miniharness-feishubot/logs /var/lib/miniharness-feishubot/tmp
+ExecStart=/usr/lib/jvm/jre-21-konajdk/bin/java \
+  -Xms64m -Xmx256m -XX:MaxMetaspaceSize=160m \
+  -XX:+UseSerialGC -XX:ActiveProcessorCount=2 \
+  -XX:SharedArchiveFile=/opt/miniharness-feishubot/application.jsa \
+  -Dfile.encoding=UTF-8 -Duser.timezone=Asia/Shanghai \
+  -Djava.io.tmpdir=/var/lib/miniharness-feishubot/tmp \
+  -Dorg.sqlite.tmpdir=/var/lib/miniharness-feishubot/tmp \
+  -Dminiharness.home=/var/lib/miniharness-feishubot \
+  -Dminiharness.config=%d/model.properties \
+  -jar /opt/miniharness-feishubot/feishubot-0.1.0.jar \
+  --feishu.db.path=/var/lib/miniharness-feishubot/data/miniharness.db \
+  --feishu.quant.socket-path=/run/quant-idea.sock \
+  --server.address=127.0.0.1 \
+  --server.port=8080
+Restart=on-failure
+RestartSec=10
+TimeoutStopSec=45
+SuccessExitStatus=143
+UMask=0077
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+MemoryMax=450M
+TasksMax=180
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+
+[Install]
+WantedBy=multi-user.target

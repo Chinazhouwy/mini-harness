@@ -1,17 +1,19 @@
 package com.chinazhouwy.feishubot.tool;
 
+import com.chinazhouwy.feishubot.config.ModelConfig;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.chinazhouwy.feishubot.config.ModelConfig;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Component;
 
-import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -20,8 +22,7 @@ import java.time.Duration;
 
 /**
  * DeepSeek 联网工具：web_search 调 Search API，web_fetch 调 Fetch API。
- *
- * <p>鉴权复用 ModelConfig.apiKey，凭据不写进代码、配置示例或日志。
+ * 优先读取 {@code feishu.web.api-key}，未设置时复用 {@link ModelConfig#apiKey()}，不重复扫描本地配置文件。
  */
 @Component
 public class DeepSeekWebTools {
@@ -33,8 +34,16 @@ public class DeepSeekWebTools {
     private final HttpClient http = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(20)).build();
     private final String apiKey;
 
-    public DeepSeekWebTools() throws IOException {
-        this(ModelConfig.loadProperties().apiKey());
+    @Autowired
+    public DeepSeekWebTools(
+            @Value("${feishu.web.api-key:}") String webApiKey,
+            ObjectProvider<ModelConfig> modelConfigProvider) {
+        this(resolveKey(webApiKey, modelConfigProvider.getIfAvailable()));
+    }
+
+    private static String resolveKey(String webApiKey, ModelConfig modelConfig) {
+        if (webApiKey != null && !webApiKey.isBlank()) return webApiKey.trim();
+        return modelConfig == null ? "" : modelConfig.apiKey();
     }
 
     /** 便于离线测试注入假 key，不读取真实配置。 */
@@ -114,7 +123,7 @@ public class DeepSeekWebTools {
 
     private ToolResultBlock apiError(String tool, HttpResponse<String> response) {
         log.warn("{} 返回 HTTP {}", tool, response.statusCode());
-        String message = response.body() == null ? response.body() : response.body();
+        String message = response.body();
         if (message != null && message.length() > 300) message = message.substring(0, 300);
         return ToolResultBlock.error(tool + " 返回 HTTP " + response.statusCode() + ": " + message)
                 .withState(ToolResultState.ERROR);

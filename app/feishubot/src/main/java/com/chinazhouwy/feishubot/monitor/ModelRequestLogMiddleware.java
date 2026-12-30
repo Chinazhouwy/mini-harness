@@ -19,10 +19,8 @@ import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
 /**
- * 打印每次真正发给模型的完整消息列表。
- *
- * <p>消息来自 AgentScope 的每次模型调用，包含记忆/历史恢复出来的消息，
- * 也包含工具调用结果；这里只做日志，不改请求内容。
+ * 脱敏模型调用观测中间件：INFO 仅记录结构化摘要（消息数、字符数、工具列表与耗时），
+ * 完整消息体仅在开启 DEBUG 级别时输出，避免私聊全文刷屏或泄露凭据。
  */
 public class ModelRequestLogMiddleware implements MiddlewareBase {
     private static final Logger log = LoggerFactory.getLogger(ModelRequestLogMiddleware.class);
@@ -40,19 +38,29 @@ public class ModelRequestLogMiddleware implements MiddlewareBase {
             ModelCallInput input,
             Function<ModelCallInput, Flux<AgentEvent>> next) {
         long no = REQUEST_NO.incrementAndGet();
+        long startNanos = System.nanoTime();
         List<Msg> messages = input.messages();
         var toolNames = input.tools().stream().map(ToolSchema::getName).sorted().toList();
-        log.info("==== 真实模型请求 #{} 开始 sessionId={} userId={} 消息数={} 工具数={} 工具={} ====",
-                no, ctx.getSessionId(), ctx.getUserId(), messages.size(), toolNames.size(), toolNames);
-        for (int i = 0; i < messages.size(); i++) {
-            Msg msg = messages.get(i);
-            log.info("请求 #{} 消息[{}] role={} content={}", no, i, msg.getRole(), display(msg));
+        int totalChars = messages.stream()
+                .map(Msg::getTextContent)
+                .filter(s -> s != null)
+                .mapToInt(String::length)
+                .sum();
+        log.info("模型请求 #{} 开始 sessionId={} messages={} chars={} tools={}",
+                no, LogSanitizer.maskId(ctx.getSessionId()), messages.size(), totalChars, toolNames);
+        if (log.isDebugEnabled()) {
+            for (int i = 0; i < messages.size(); i++) {
+                Msg msg = messages.get(i);
+                log.debug("请求 #{} 消息[{}] role={} content={}", no, i, msg.getRole(),
+                        LogSanitizer.redactSecrets(display(msg)));
+            }
         }
-        log.info("==== 真实模型请求 #{} 结束 ====", no);
-        return next.apply(input);
+        return next.apply(input).doFinally(sig -> {
+            long elapsedMs = (System.nanoTime() - startNanos) / 1_000_000;
+            log.info("模型请求 #{} 结束 signal={} elapsedMs={}", no, sig, elapsedMs);
+        });
     }
 
-    /** 用框架自己的 JSON 序列化，尽量还原真正送给模型的消息结构。 */
     private static String display(Msg msg) {
         try {
             return JsonUtils.getJsonCodec().toJson(msg);

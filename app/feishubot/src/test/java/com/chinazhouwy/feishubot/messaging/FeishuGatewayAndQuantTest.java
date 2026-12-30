@@ -1,0 +1,235 @@
+package com.chinazhouwy.feishubot.messaging;
+
+import com.chinazhouwy.feishubot.bot.AgentFactory;
+import com.chinazhouwy.feishubot.bot.AgentWorkspace;
+import com.chinazhouwy.feishubot.bot.AiReplyService;
+import com.chinazhouwy.feishubot.bot.BotRegistry;
+import com.chinazhouwy.feishubot.bot.SessionTurnCoordinator;
+import com.chinazhouwy.feishubot.monitor.AgentEventStore;
+import com.chinazhouwy.feishubot.monitor.LogSanitizer;
+import com.chinazhouwy.feishubot.persistence.SqliteAgentStateStore;
+import com.chinazhouwy.feishubot.persistence.SqliteDatabase;
+import com.chinazhouwy.feishubot.schedule.BotTaskScheduler;
+import com.chinazhouwy.feishubot.schedule.ScheduleTaskTool;
+import com.chinazhouwy.feishubot.tool.DeepSeekWebTools;
+import com.chinazhouwy.feishubot.tool.FeishuTools;
+import com.chinazhouwy.feishubot.tool.QuantResearchTool;
+import com.lark.oapi.service.im.v1.model.EventMessage;
+import com.lark.oapi.service.im.v1.model.EventSender;
+import com.lark.oapi.service.im.v1.model.P2MessageReceiveV1;
+import com.lark.oapi.service.im.v1.model.P2MessageReceiveV1Data;
+import com.lark.oapi.service.im.v1.model.UserId;
+import io.agentscope.core.message.TextBlock;
+import io.agentscope.core.model.ChatResponse;
+import io.agentscope.core.model.GenerateOptions;
+import io.agentscope.core.model.Model;
+import io.agentscope.core.model.ToolSchema;
+import reactor.core.publisher.Flux;
+import java.time.Duration;
+import java.util.concurrent.CopyOnWriteArrayList;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolResultState;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Set;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicInteger;
+
+import java.nio.file.Files;
+import java.security.MessageDigest;
+import java.util.HexFormat;
+import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
+
+/** 飞书消息去重、白名单守卫、日志脱敏与量化只读 Tool（含 Java 21 Unix Domain Socket）测试。 */
+class FeishuGatewayAndQuantTest {
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void dedupStoreClaimsExactlyOnceUnderVirtualThreadRace() throws Exception {
+        try (SqliteDatabase db = new SqliteDatabase(tempDir.resolve("dedup.db"));
+             var exec = Executors.newVirtualThreadPerTaskExecutor()) {
+            FeishuMessageDedupStore dedup = new FeishuMessageDedupStore(db, 7);
+            AtomicInteger winners = new AtomicInteger();
+            List<Future<?>> futures = new ArrayList<>();
+            for (int i = 0; i < 16; i++) {
+                futures.add(exec.submit(() -> {
+                    if (dedup.tryClaim("om_dup_001", "oc_chat_1")) {
+                        winners.incrementAndGet();
+                    }
+                }));
+            }
+            for (Future<?> f : futures) f.get(10, TimeUnit.SECONDS);
+            assertThat(winners.get()).isEqualTo(1);
+            assertThat(dedup.tryClaim("om_dup_001", "oc_chat_1")).isFalse();
+            assertThat(dedup.pruneBefore(System.currentTimeMillis() + 10_000)).isEqualTo(1);
+            assertThat(dedup.tryClaim("om_dup_001", "oc_chat_1")).isTrue();
+        }
+    }
+
+    @Test
+    void accessGuardEnforcesAllowlistAndAllowsAllWhenUnconfigured() {
+        FeishuAccessGuard open = new FeishuAccessGuard(Set.of());
+        assertThat(open.isRestricted()).isFalse();
+        assertThat(open.isAllowed("ou_anyone")).isTrue();
+
+        FeishuAccessGuard strict = new FeishuAccessGuard("ou_owner_1, ou_owner_2");
+        assertThat(strict.isRestricted()).isTrue();
+        assertThat(strict.isAllowed("ou_owner_1")).isTrue();
+        assertThat(strict.isAllowed("ou_stranger")).isFalse();
+        assertThat(strict.isAllowed(null)).isFalse();
+    }
+
+    @Test
+    void logSanitizerMasksSecretsAndIds() {
+        assertThat(LogSanitizer.maskId("ou_1234567890ab")).isEqualTo("ou_123***ab");
+        String redacted = LogSanitizer.redactSecrets("Authorization: Bearer tok_abcdef123456 cli_a1b2c3d4e5");
+        assertThat(redacted).doesNotContain("tok_abcdef123456").doesNotContain("a1b2c3d4e5");
+        assertThat(LogSanitizer.preview("line1\nline2", 20)).isEqualTo("line1\\nline2");
+    }
+
+    @Test
+    void quantToolEnforcesGuardrailsAndTalksOverUnixDomainSocket() throws Exception {
+        // 1. 参数超长与不支持策略均不伪造成功。
+        QuantResearchTool unsupportedTool = new QuantResearchTool((id, idea) ->
+                new QuantResearchTool.BacktestOutcome.Unsupported("不支持杠杆与个股择股"));
+        ToolResultBlock tooLong = unsupportedTool.backtest("a".repeat(401));
+        assertThat(tooLong.getState()).isEqualTo(ToolResultState.ERROR);
+        ToolResultBlock rejected = unsupportedTool.backtest("两倍杠杆买茅台");
+        assertThat(rejected.getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(rejected.getOutput().toString()).contains("暂不支持");
+
+        // 2. 真实本机 Java 21 Unix Domain Socket 端到端回测通信测试。
+        Path sock = tempDir.resolve("quant-idea.sock");
+        try (ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            server.bind(UnixDomainSocketAddress.of(sock));
+            Thread serverThread = Thread.ofVirtual().start(() -> {
+                try (SocketChannel client = server.accept()) {
+                    ByteBuffer in = ByteBuffer.allocate(2048);
+                    client.read(in);
+                    String reply = """
+                            {"id":"abc123","title":"红利低波 512890 · 60 日均线网格 · 底仓 80%","start":"2021-12-27","end":"2026-12-25",
+                             "capital":10000,"logic":"按均线高低位分批调仓。","rule":{"symbol":"512890","kind":"grid"},
+                             "strategy":{"final":14625.38,"gain":46.25,"drawdown":-13.55,"trades":181,"costs":940.81},
+                             "hold":{"final":15665.02,"gain":56.65,"drawdown":-14.12,"trades":1,"costs":9.98}}
+                            """;
+                    client.write(ByteBuffer.wrap(reply.getBytes(StandardCharsets.UTF_8)));
+                } catch (Exception ignored) {
+                }
+            });
+
+            QuantResearchTool udsTool = new QuantResearchTool(sock.toString(), "", "");
+            ToolResultBlock ok = udsTool.backtest("红利低波512890 60日均线网格近5年1万元");
+            serverThread.join(3_000);
+            assertThat(ok.getState()).isEqualTo(ToolResultState.SUCCESS);
+            String text = ok.getOutput().toString();
+            assertThat(text).contains("512890").contains("+46.25%").contains("14625.38 元")
+                    .contains("-13.55%").contains("940.81 元").contains("+56.65%").contains("15665.02 元");
+        }
+    }
+
+    @Test
+    void appCredentialsVerifiesSystemdBoundJsonHashAndRejectsTampering() throws Exception {
+        String app = "cli_demo_app";
+        String secret = "sec_demo";
+        String chat = "oc_demo_chat";
+        String owner = "ou_demo_owner";
+        byte[] hash = MessageDigest.getInstance("SHA-256")
+                .digest((app + "|" + chat + "|" + owner).getBytes(StandardCharsets.UTF_8));
+        String bound = HexFormat.of().formatHex(hash);
+        Path validFile = tempDir.resolve("quant-feishu");
+        Files.writeString(validFile, "{\"app\":\"" + app + "\",\"secret\":\"" + secret
+                + "\",\"chat\":\"" + chat + "\",\"owner\":\"" + owner + "\",\"bound\":\"" + bound + "\"}");
+
+        AppCredentials creds = AppCredentials.loadFromBoundJson(validFile);
+        assertThat(creds.appId()).isEqualTo(app);
+        assertThat(creds.ownerOpenId()).isEqualTo(owner);
+        assertThat(creds.boundChatId()).isEqualTo(chat);
+
+        Path tampered = tempDir.resolve("quant-feishu-bad");
+        Files.writeString(tampered, "{\"app\":\"" + app + "\",\"secret\":\"" + secret
+                + "\",\"chat\":\"" + chat + "\",\"owner\":\"ou_attacker\",\"bound\":\"" + bound + "\"}");
+        assertThatThrownBy(() -> AppCredentials.loadFromBoundJson(tampered))
+                .isInstanceOf(SecurityException.class)
+                .hasMessageContaining("bound SHA-256");
+    }
+
+    @Test
+    void listenerBlocksUnauthorizedSenderAndDeduplicatesMessageOffline() {
+        AtomicInteger modelCalls = new AtomicInteger();
+        Model stub = new Model() {
+            @Override
+            public Flux<ChatResponse> stream(List<io.agentscope.core.message.Msg> m, List<ToolSchema> t, GenerateOptions o) {
+                modelCalls.incrementAndGet();
+                return Flux.just(ChatResponse.builder().content(List.of(TextBlock.builder().text("pong").build())).build());
+            }
+            @Override
+            public String getModelName() { return "stub"; }
+        };
+        CopyOnWriteArrayList<String> delivered = new CopyOnWriteArrayList<>();
+        try (SqliteDatabase db = new SqliteDatabase(tempDir.resolve("listener.db"));
+             AgentEventStore eventStore = new AgentEventStore(db, 14);
+             BotTaskScheduler scheduler = new BotTaskScheduler(db, null);
+             SessionTurnCoordinator coordinator = new SessionTurnCoordinator(4, Duration.ofSeconds(5))) {
+            SqliteAgentStateStore stateStore = new SqliteAgentStateStore(db, (Path) null);
+            AgentWorkspace workspace = new AgentWorkspace(tempDir.resolve("l-ws"));
+            AgentFactory factory = new AgentFactory(stub, stateStore, new FeishuTools(tempDir.resolve("l-home")),
+                    new DeepSeekWebTools(""), new ScheduleTaskTool(scheduler), null, eventStore, workspace);
+            FeishuSender sender = new FeishuSender((c, txt) -> delivered.add(c + ":" + txt));
+            AiReplyService replyService = new AiReplyService(factory, new BotRegistry(), eventStore,
+                    scheduler, sender, null, coordinator);
+            FeishuMessageDedupStore dedup = new FeishuMessageDedupStore(db, 7);
+            FeishuAccessGuard guard = new FeishuAccessGuard(Set.of("ou_owner"));
+            FeishuBotListener listener = new FeishuBotListener(
+                    new AppCredentials("cli_test_id", "test_secret"),
+                    sender, replyService, eventStore, dedup, guard, false);
+            try {
+                listener.handleMessage(buildEvent("om_1", "oc_1", "ou_stranger", "hi"));
+                assertThat(modelCalls.get()).isZero();
+                assertThat(delivered).isEmpty();
+
+                listener.handleMessage(buildEvent("om_2", "oc_1", "ou_owner", "hi"));
+                listener.handleMessage(buildEvent("om_2", "oc_1", "ou_owner", "hi")); // duplicate redelivery
+                assertThat(modelCalls.get()).isEqualTo(1);
+                assertThat(delivered).hasSize(1);
+            } finally {
+                listener.stop();
+                replyService.close();
+                factory.close();
+            }
+        }
+    }
+
+    private static P2MessageReceiveV1 buildEvent(String msgId, String chatId, String openId, String text) {
+        UserId uid = new UserId();
+        uid.setOpenId(openId);
+        EventSender sender = new EventSender();
+        sender.setSenderId(uid);
+        EventMessage msg = new EventMessage();
+        msg.setMessageId(msgId);
+        msg.setChatId(chatId);
+        msg.setChatType("p2p");
+        msg.setMessageType("text");
+        msg.setContent("{\"text\":\"" + text + "\"}");
+        P2MessageReceiveV1Data data = new P2MessageReceiveV1Data();
+        data.setSender(sender);
+        data.setMessage(msg);
+        P2MessageReceiveV1 event = new P2MessageReceiveV1();
+        event.setEvent(data);
+        return event;
+    }
+}

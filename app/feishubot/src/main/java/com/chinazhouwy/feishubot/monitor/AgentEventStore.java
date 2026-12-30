@@ -1,7 +1,6 @@
 package com.chinazhouwy.feishubot.monitor;
 
-import com.chinazhouwy.feishubot.ProjectPaths;
-
+import com.chinazhouwy.feishubot.persistence.SqliteDatabase;
 import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agentscope.core.agent.Agent;
@@ -24,27 +23,29 @@ import io.agentscope.core.event.ToolResultDataDeltaEvent;
 import io.agentscope.core.event.ToolResultEndEvent;
 import io.agentscope.core.event.ToolResultStartEvent;
 import io.agentscope.core.event.ToolResultTextDeltaEvent;
+import io.agentscope.core.message.Msg;
+import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.middleware.ActingInput;
 import io.agentscope.core.middleware.MiddlewareBase;
 import io.agentscope.core.middleware.ModelCallInput;
-import io.agentscope.core.message.Msg;
-import io.agentscope.core.message.ToolUseBlock;
 import io.agentscope.core.model.ChatUsage;
 import io.agentscope.core.util.JsonUtils;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 import reactor.core.publisher.Flux;
 import reactor.core.publisher.Sinks;
 
-import java.io.IOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
-import java.time.LocalDate;
+import java.sql.PreparedStatement;
+import java.sql.ResultSet;
+import java.time.Duration;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -52,32 +53,55 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.LinkedBlockingQueue;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.function.Function;
 
-/** 把 AgentScope 事件流写成 JSONL，并发布到进程内事件总线。 */
+/**
+ * 基于 SQLite WAL + 异步批量落盘的事件存储与实时总线。
+ *
+ * <p>性能优化要点：
+ * <ul>
+ *   <li>高频流式分片事件（Text/Thinking/ToolCall Delta）仅发往内存 SSE 总线，不写磁盘，避免单次回复触发数百次 I/O。</li>
+ *   <li>结构化事件通过有界队列在后台单事务批量写入（每批最多 64 条或 200ms 刷盘），消除主链路阻塞。</li>
+ *   <li>查询全部走 SQLite 索引（trace_id / session_id / ts_epoch_ms），替代全量扫描 JSONL 文件，并支持按保留天数自动裁剪。</li>
+ * </ul>
+ */
 @Component
-public class AgentEventStore {
+public class AgentEventStore implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(AgentEventStore.class);
     private static final int MAX_SUMMARY = 300;
-    private static final int MAX_DETAIL = 4000;
-    private static final Object WRITE_LOCK = new Object();
+    private static final int MAX_DETAIL = 4_000;
+    private static final int QUEUE_CAPACITY = 4_096;
+    private static final int BATCH_SIZE = 64;
+    private static final long FLUSH_POLL_MS = 200L;
 
-    private final Path logDir;
+    private final SqliteDatabase db;
+    private final int retentionDays;
     private final ObjectMapper mapper = new ObjectMapper();
-    private final Sinks.Many<Map<String, Object>> sink = Sinks.many().multicast().onBackpressureBuffer();
+    private final Sinks.Many<Map<String, Object>> sink = Sinks.many().multicast().onBackpressureBuffer(512, false);
     private final ConcurrentHashMap<String, CallStats> modelCalls = new ConcurrentHashMap<>();
     private final ConcurrentHashMap<String, CallStats> toolCalls = new ConcurrentHashMap<>();
+    private final LinkedBlockingQueue<EventRow> writeQueue = new LinkedBlockingQueue<>(QUEUE_CAPACITY);
+    private final AtomicBoolean running = new AtomicBoolean(true);
+    private final AtomicLong droppedCount = new AtomicLong();
+    private final Thread writerThread;
 
-    public AgentEventStore() {
-        this(ProjectPaths.home().resolve("logs"));
+    @Autowired
+    public AgentEventStore(
+            SqliteDatabase db,
+            @Value("${feishu.monitor.retention-days:14}") int retentionDays) {
+        this.db = db;
+        this.retentionDays = Math.max(1, retentionDays);
+        this.writerThread = Thread.ofPlatform()
+                .daemon(true)
+                .name("feishu-event-writer")
+                .start(this::writerLoop);
     }
 
-    /** 测试用构造函数，避免依赖项目根目录探测。 */
-    public AgentEventStore(Path logDir) {
-        this.logDir = logDir;
-    }
-
-    /** 每次飞书消息生成一个 traceId，同时放进 RuntimeContext 传给子 Agent。 */
+    /** 每次飞书消息生成一个 traceId，放进 RuntimeContext 贯穿主/子 Agent。 */
     public RuntimeContext newContext(String sessionId, String messageId) {
         String traceId = UUID.randomUUID().toString().replace("-", "");
         return RuntimeContext.builder()
@@ -88,9 +112,9 @@ public class AgentEventStore {
                 .build();
     }
 
-    /** 应用边界事件：收到消息、生成回复、发送完成、处理失败。 */
+    /** 应用边界事件：收到消息、排队、生成回复、发送完成、处理失败。 */
     public void appEvent(RuntimeContext context, String type, String status, String name, String summary) {
-        append(base(context, type, status, name, null, summary));
+        append(base(context, type, status, name, null, summary), true);
     }
 
     /** AgentScope 运行事件：直接消费 streamEvents() 发出的事件。 */
@@ -103,7 +127,7 @@ public class AgentEventStore {
         Map<String, Object> e = base(context, type, status(event), eventName(event),
                 toolCallId(event), summary(event));
         e.put("eventId", event.getId());
-        e.put("ts", event.getCreatedAt());
+        e.put("ts", event.getCreatedAt() == null ? LocalDateTime.now().toString() : String.valueOf(event.getCreatedAt()));
         e.put("source", event.getSource());
         String replyId = replyId(event);
         if (replyId != null) e.put("replyId", replyId);
@@ -136,116 +160,147 @@ public class AgentEventStore {
             if (subSession != null) {
                 String child = String.valueOf(subSession);
                 e.put("subagentSessionId", child);
-                // 子 Agent 的 session 是随机值；同时把父 session 写进去，历史查询仍能挂回主链路。
                 e.put("parentSessionId", context == null ? "-" : context.getSessionId());
                 e.put("sessionId", child);
             }
         }
-        append(e);
+        boolean persist = !isHighFrequencyDelta(event);
+        append(e, persist);
     }
 
-    /** 查询某次飞书消息对应的事件链。 */
+    /** 同步刷盘：用于查询强一致、测试断言与优雅停机。 */
+    public void flush() {
+        List<EventRow> batch = new ArrayList<>();
+        writeQueue.drainTo(batch);
+        if (!batch.isEmpty()) {
+            persistBatch(batch);
+        }
+    }
+
+    public long droppedEvents() {
+        return droppedCount.get();
+    }
+
+    /** 查询某次飞书消息对应的事件链（走 idx_agent_events_trace 索引）。 */
     public List<Map<String, Object>> byTraceId(String traceId) {
-        return read().stream()
-                .filter(e -> eq(traceId, str(e.get("traceId"))))
-                .toList();
+        flush();
+        return db.read(conn -> {
+            List<Map<String, Object>> rows = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT payload_json FROM agent_events WHERE trace_id = ? ORDER BY id ASC")) {
+                ps.setString(1, traceId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) rows.add(parsePayload(rs.getString(1)));
+                }
+            }
+            return rows;
+        });
     }
 
-    /** 后台复盘只读取指定对话的工具结果。 */
+    /** 后台记忆整理只读取指定 trace 的已完成工具结果。 */
     public List<ToolOutcome> toolOutcomes(Set<String> traceIds) {
-        return read().stream()
-                .filter(event -> traceIds.contains(event.get("traceId")))
-                .filter(event -> "TOOL_CALL_DETAIL".equals(event.get("eventType"))
-                        && !"START".equals(event.get("status")))
-                .map(event -> new ToolOutcome(str(event.get("traceId")), str(event.get("name")),
-                        str(event.get("status")), str(event.get("summary"))))
-                .toList();
+        if (traceIds == null || traceIds.isEmpty()) return List.of();
+        flush();
+        String placeholders = String.join(",", Collections.nCopies(traceIds.size(), "?"));
+        String sql = "SELECT trace_id, name, status, summary FROM agent_events " +
+                "WHERE trace_id IN (" + placeholders + ") " +
+                "AND event_type = 'TOOL_CALL_DETAIL' AND status <> 'START' ORDER BY id ASC";
+        return db.read(conn -> {
+            List<ToolOutcome> out = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(sql)) {
+                int idx = 1;
+                for (String id : traceIds) ps.setString(idx++, id);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) {
+                        out.add(new ToolOutcome(str(rs.getString(1)), str(rs.getString(2)),
+                                str(rs.getString(3)), str(rs.getString(4))));
+                    }
+                }
+            }
+            return out;
+        });
     }
 
     public record ToolOutcome(String traceId, String tool, String status, String summary) {}
 
-    /** 查询同一 bot:chatId 的历史事件；可用于列出会话下所有 trace。 */
+    /** 查询同一 bot:chatId 的历史事件（包含其派生的子 Agent 事件）。 */
     public List<Map<String, Object>> bySessionId(String sessionId) {
-        return read().stream()
-                .filter(e -> eq(sessionId, str(e.get("sessionId")))
-                        || eq(sessionId, str(e.get("parentSessionId"))))
-                .toList();
+        flush();
+        return db.read(conn -> {
+            List<Map<String, Object>> rows = new ArrayList<>();
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT payload_json FROM agent_events " +
+                    "WHERE session_id = ? OR parent_session_id = ? ORDER BY id ASC")) {
+                ps.setString(1, sessionId);
+                ps.setString(2, sessionId);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) rows.add(parsePayload(rs.getString(1)));
+                }
+            }
+            return rows;
+        });
     }
 
-    /** 最近若干条事件，给监控页自动列出 trace 用；不要求用户先知道任何 ID。 */
+    /** 最近若干条事件（正序返回，给监控页自动列出 trace）。 */
     public List<Map<String, Object>> recent(int limit) {
-        List<Map<String, Object>> all = read();
-        if (limit <= 0 || all.size() <= limit) return all;
-        return all.subList(all.size() - limit, all.size());
+        flush();
+        int effective = limit <= 0 ? 500 : Math.min(limit, 5_000);
+        return db.read(conn -> {
+            List<Map<String, Object>> rows = new ArrayList<>(effective);
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT payload_json FROM agent_events ORDER BY id DESC LIMIT ?")) {
+                ps.setInt(1, effective);
+                try (ResultSet rs = ps.executeQuery()) {
+                    while (rs.next()) rows.add(parsePayload(rs.getString(1)));
+                }
+            }
+            Collections.reverse(rows);
+            return rows;
+        });
     }
 
-    /** 进程内实时事件总线；页面统一通过文件或 HTTP 读取，不直接订阅。 */
+    /** 定时清理超过保留期的历史监控事件，防止 2C4G 磁盘无限增长。 */
+    @Scheduled(fixedDelayString = "${feishu.monitor.prune-interval-ms:3600000}")
+    public int pruneExpired() {
+        long cutoff = System.currentTimeMillis() - Duration.ofDays(retentionDays).toMillis();
+        return pruneBefore(cutoff);
+    }
+
+    public int pruneBefore(long cutoffEpochMs) {
+        flush();
+        if (db.isClosed()) return 0;
+        int deleted = db.write(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "DELETE FROM agent_events WHERE ts_epoch_ms < ?")) {
+                ps.setLong(1, cutoffEpochMs);
+                return ps.executeUpdate();
+            }
+        });
+        if (deleted > 0) {
+            log.info("已清理过期监控事件 count={} cutoffEpochMs={}", deleted, cutoffEpochMs);
+        }
+        return deleted;
+    }
+
     public Flux<Map<String, Object>> stream() {
         return sink.asFlux();
     }
 
-    private Map<String, Object> base(RuntimeContext context, String type, String status,
-                                     String name, String toolCallId, String summary) {
-        Map<String, Object> event = new LinkedHashMap<>();
-        event.put("eventId", UUID.randomUUID().toString().replace("-", ""));
-        event.put("ts", LocalDateTime.now().toString());
-        event.put("eventType", type);
-        event.put("traceId", context == null ? "-" : str(context.get("feishu.traceId")));
-        event.put("messageId", context == null ? "-" : str(context.get("feishu.messageId")));
-        event.put("sessionId", context == null ? "-" : context.getSessionId());
-        event.put("parentSessionId", "-");
-        event.put("userId", context == null ? "-" : context.getUserId());
-        event.put("runId", context == null ? "-" : context.getRunId());
-        event.put("turnId", "-");
-        event.put("replyId", "-");
-        event.put("source", null);
-        event.put("name", name);
-        event.put("status", status);
-        event.put("toolCallId", toolCallId);
-        event.put("summary", clip(summary, MAX_SUMMARY));
-        return event;
-    }
-
-    private void append(Map<String, Object> event) {
-        String line;
-        try {
-            line = mapper.writeValueAsString(event);
-        } catch (JsonProcessingException e) {
-            log.warn("事件序列化失败：{}", e.getMessage());
+    @PreDestroy
+    @Override
+    public void close() {
+        if (!running.compareAndSet(true, false)) {
             return;
         }
-        Path file = logDir.resolve("feishu-events-" + LocalDate.now() + ".jsonl");
-        synchronized (WRITE_LOCK) {
-            try {
-                Files.createDirectories(logDir);
-                Files.writeString(file, line + "\n", StandardCharsets.UTF_8,
-                        StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            } catch (IOException e) {
-                log.warn("事件写入失败：{}", e.getMessage());
-            }
+        writerThread.interrupt();
+        try {
+            writerThread.join(2_000);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
         }
-        sink.tryEmitNext(event);
-    }
-
-    @SuppressWarnings("unchecked")
-    private List<Map<String, Object>> read() {
-        List<Map<String, Object>> all = new ArrayList<>();
-        if (!Files.isDirectory(logDir)) return all;
-        try (var paths = Files.list(logDir)) {
-            List<Path> files = paths.filter(p -> p.getFileName().toString().startsWith("feishu-events-"))
-                    .filter(p -> p.getFileName().toString().endsWith(".jsonl"))
-                    .sorted()
-                    .toList();
-            for (Path file : files) {
-                for (String line : Files.readAllLines(file, StandardCharsets.UTF_8)) {
-                    if (line.isBlank()) continue;
-                    all.add((Map<String, Object>) mapper.readValue(line, Map.class));
-                }
-            }
-        } catch (IOException e) {
-            log.warn("事件读取失败：{}", e.getMessage());
+        if (!db.isClosed()) {
+            flush();
         }
-        return all;
     }
 
     /** 中间件聚合模型/工具调用的入参、出参、耗时，只写一条详情事件，不改调用链。 */
@@ -264,86 +319,189 @@ public class AgentEventStore {
                 String modelInput = modelInput(input);
                 long start = System.nanoTime();
                 modelCalls.put(requestKey, new CallStats(modelId, modelInput, start));
-                return next.apply(input).doOnNext(event -> collectModelEvent(ctx, requestKey, event, modelId, modelInput, start));
+                return next.apply(input)
+                        .doOnNext(event -> collectModelEvent(ctx, requestKey, event, modelId, modelInput, start))
+                        .doFinally(sig -> modelCalls.remove(requestKey));
             }
 
             @Override
             public Flux<AgentEvent> onActing(Agent agent, RuntimeContext ctx, ActingInput input,
                                              Function<ActingInput, Flux<AgentEvent>> next) {
+                List<String> trackedKeys = new ArrayList<>();
                 if (input != null && input.toolCalls() != null) {
                     for (ToolUseBlock tool : input.toolCalls()) {
                         if (tool == null) continue;
                         String id = tool.getId() == null ? "-" : tool.getId();
                         String args = tool.getInput() == null ? "" : mapper.valueToTree(tool.getInput()).toString();
                         String key = traceKey(ctx) + ":" + id;
+                        trackedKeys.add(key);
                         toolCalls.put(key, new CallStats(tool.getName(), args, System.nanoTime()));
                         detailEvent(ctx, "TOOL_CALL_DETAIL", "START", tool.getName(), id,
                                 null, null, args, null, null, "-");
                     }
                 }
-                return next.apply(input).doOnNext(event -> collectToolEvent(ctx, event));
+                return next.apply(input)
+                        .doOnNext(event -> collectToolEvent(ctx, event))
+                        .doFinally(sig -> trackedKeys.forEach(toolCalls::remove));
             }
         };
     }
 
+    private void writerLoop() {
+        List<EventRow> batch = new ArrayList<>(BATCH_SIZE);
+        while (running.get() || !writeQueue.isEmpty()) {
+            try {
+                EventRow first = writeQueue.poll(FLUSH_POLL_MS, TimeUnit.MILLISECONDS);
+                if (first == null) continue;
+                batch.add(first);
+                writeQueue.drainTo(batch, BATCH_SIZE - 1);
+                persistBatch(batch);
+                batch.clear();
+            } catch (InterruptedException e) {
+                if (!running.get()) break;
+            } catch (RuntimeException e) {
+                log.warn("事件批量写入 SQLite 失败: {}", e.getMessage());
+                batch.clear();
+            }
+        }
+    }
+
+    private void persistBatch(List<EventRow> batch) {
+        if (batch.isEmpty() || db.isClosed()) return;
+        db.writeTransaction(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT INTO agent_events " +
+                    "(event_id, ts_epoch_ms, ts_text, event_type, trace_id, message_id, session_id, " +
+                    "parent_session_id, status, name, tool_call_id, summary, payload_json) " +
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+                for (EventRow r : batch) {
+                    ps.setString(1, r.eventId());
+                    ps.setLong(2, r.tsEpochMs());
+                    ps.setString(3, r.tsText());
+                    ps.setString(4, r.eventType());
+                    ps.setString(5, r.traceId());
+                    ps.setString(6, r.messageId());
+                    ps.setString(7, r.sessionId());
+                    ps.setString(8, r.parentSessionId());
+                    ps.setString(9, r.status());
+                    ps.setString(10, r.name());
+                    ps.setString(11, r.toolCallId());
+                    ps.setString(12, r.summary());
+                    ps.setString(13, r.payloadJson());
+                    ps.addBatch();
+                }
+                ps.executeBatch();
+            }
+            return batch.size();
+        });
+    }
+
+    private Map<String, Object> base(RuntimeContext context, String type, String status,
+                                     String name, String toolCallId, String summary) {
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("eventId", UUID.randomUUID().toString().replace("-", ""));
+        event.put("ts", LocalDateTime.now().toString());
+        event.put("eventType", type);
+        event.put("traceId", context == null ? "-" : str(context.get("feishu.traceId")));
+        event.put("messageId", context == null ? "-" : str(context.get("feishu.messageId")));
+        event.put("sessionId", context == null ? "-" : str(context.getSessionId()));
+        event.put("parentSessionId", "-");
+        event.put("userId", context == null ? "-" : str(context.getUserId()));
+        event.put("runId", context == null ? "-" : str(context.getRunId()));
+        event.put("turnId", "-");
+        event.put("replyId", "-");
+        event.put("source", null);
+        event.put("name", name);
+        event.put("status", status);
+        event.put("toolCallId", toolCallId);
+        event.put("summary", clip(LogSanitizer.redactSecrets(summary), MAX_SUMMARY));
+        return event;
+    }
+
+    private void append(Map<String, Object> event, boolean persist) {
+        sink.tryEmitNext(event);
+        if (!persist) return;
+        String json;
+        try {
+            json = mapper.writeValueAsString(event);
+        } catch (JsonProcessingException e) {
+            log.warn("事件序列化失败: {}", e.getMessage());
+            return;
+        }
+        EventRow row = new EventRow(
+                str(event.get("eventId")),
+                System.currentTimeMillis(),
+                str(event.get("ts")),
+                str(event.get("eventType")),
+                str(event.get("traceId")),
+                str(event.get("messageId")),
+                str(event.get("sessionId")),
+                str(event.get("parentSessionId")),
+                str(event.get("status")),
+                str(event.get("name")),
+                str(event.get("toolCallId")),
+                str(event.get("summary")),
+                json
+        );
+        if (!writeQueue.offer(row)) {
+            droppedCount.incrementAndGet();
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> parsePayload(String json) {
+        try {
+            return (Map<String, Object>) mapper.readValue(json, Map.class);
+        } catch (JsonProcessingException e) {
+            return Map.of("parseError", e.getMessage());
+        }
+    }
+
     private void collectModelEvent(RuntimeContext ctx, String pendingKey, AgentEvent event,
                                    String modelId, String modelInput, long start) {
-        if (event instanceof ModelCallStartEvent e) {
-            String replyId = e.getReplyId();
-            String key = modelKey(ctx, replyId);
-            CallStats stats = modelCalls.remove(pendingKey);
-            if (stats == null) stats = new CallStats(modelId, modelInput, start);
-            stats.output.setLength(0);
-            modelCalls.put(key, stats);
-            return;
-        }
-        if (event instanceof TextBlockDeltaEvent e) {
-            appendModelOutput(ctx, e.getReplyId(), e.getDelta());
-            return;
-        }
-        if (event instanceof ThinkingBlockDeltaEvent e) {
-            appendModelOutput(ctx, e.getReplyId(), e.getDelta());
-            return;
-        }
-        if (event instanceof ToolCallDeltaEvent e) {
-            appendModelOutput(ctx, e.getReplyId(), e.getDelta());
-            return;
-        }
-        if (event instanceof ModelCallEndEvent e) {
-            String key = modelKey(ctx, e.getReplyId());
-            CallStats stats = modelCalls.remove(key);
-            if (stats == null) stats = new CallStats(modelId, modelInput, start);
-            ChatUsage usage = e.getUsage();
-            long durationMs = usage != null && usage.getTime() > 0
-                    ? Math.round(usage.getTime() * 1000)
-                    : (System.nanoTime() - stats.startNanos) / 1_000_000;
-            detailEvent(ctx, "MODEL_CALL_DETAIL", "END", stats.name, null,
-                    e.getReplyId(), stats.name, stats.input, stats.output.toString(), durationMs, null);
+        switch (event) {
+            case ModelCallStartEvent e -> {
+                String key = modelKey(ctx, e.getReplyId());
+                CallStats stats = modelCalls.remove(pendingKey);
+                if (stats == null) stats = new CallStats(modelId, modelInput, start);
+                stats.output.setLength(0);
+                modelCalls.put(key, stats);
+            }
+            case TextBlockDeltaEvent e -> appendModelOutput(ctx, e.getReplyId(), e.getDelta());
+            case ThinkingBlockDeltaEvent e -> appendModelOutput(ctx, e.getReplyId(), e.getDelta());
+            case ToolCallDeltaEvent e -> appendModelOutput(ctx, e.getReplyId(), e.getDelta());
+            case ModelCallEndEvent e -> {
+                String key = modelKey(ctx, e.getReplyId());
+                CallStats stats = modelCalls.remove(key);
+                if (stats == null) stats = new CallStats(modelId, modelInput, start);
+                ChatUsage usage = e.getUsage();
+                long durationMs = usage != null && usage.getTime() > 0
+                        ? Math.round(usage.getTime() * 1000)
+                        : (System.nanoTime() - stats.startNanos) / 1_000_000;
+                detailEvent(ctx, "MODEL_CALL_DETAIL", "END", stats.name, null,
+                        e.getReplyId(), stats.name, stats.input, stats.output.toString(), durationMs, null);
+            }
+            default -> {}
         }
     }
 
     private void collectToolEvent(RuntimeContext ctx, AgentEvent event) {
-        if (event instanceof ToolResultTextDeltaEvent e) {
-            appendToolOutput(ctx, e.getToolCallId(), e.getDelta());
-            return;
-        }
-        if (event instanceof ToolResultDataDeltaEvent e) {
-            appendToolOutput(ctx, e.getToolCallId(), toJson(e.getData()));
-            return;
-        }
-        if (event instanceof ToolProgressEvent e) {
-            String text = e.getText();
-            if (text != null && !text.isBlank()) appendToolOutput(ctx, e.getToolCallId(), text);
-            return;
-        }
-        if (event instanceof ToolResultEndEvent e) {
-            String key = traceKey(ctx) + ":" + e.getToolCallId();
-            CallStats stats = toolCalls.remove(key);
-            long durationMs = stats == null ? 0 : (System.nanoTime() - stats.startNanos) / 1_000_000;
-            detailEvent(ctx, "TOOL_CALL_DETAIL", String.valueOf(e.getState()), e.getToolCallName(),
-                    e.getToolCallId(), e.getReplyId(), null,
-                    stats == null ? null : stats.input, stats == null ? null : stats.output.toString(),
-                    durationMs, null);
+        switch (event) {
+            case ToolResultTextDeltaEvent e -> appendToolOutput(ctx, e.getToolCallId(), e.getDelta());
+            case ToolResultDataDeltaEvent e -> appendToolOutput(ctx, e.getToolCallId(), toJson(e.getData()));
+            case ToolProgressEvent e -> {
+                if (e.getText() != null && !e.getText().isBlank()) appendToolOutput(ctx, e.getToolCallId(), e.getText());
+            }
+            case ToolResultEndEvent e -> {
+                String key = traceKey(ctx) + ":" + e.getToolCallId();
+                CallStats stats = toolCalls.remove(key);
+                long durationMs = stats == null ? 0 : (System.nanoTime() - stats.startNanos) / 1_000_000;
+                detailEvent(ctx, "TOOL_CALL_DETAIL", String.valueOf(e.getState()), e.getToolCallName(),
+                        e.getToolCallId(), e.getReplyId(), null,
+                        stats == null ? null : stats.input, stats == null ? null : stats.output.toString(),
+                        durationMs, null);
+            }
+            default -> {}
         }
     }
 
@@ -354,11 +512,11 @@ public class AgentEventStore {
         if (replyId != null) e.put("replyId", replyId);
         if (modelId != null) e.put("modelId", modelId);
         if (durationMs != null) e.put("durationMs", durationMs);
-        e.put("input", clip(input, MAX_DETAIL));
-        e.put("output", clip(output, MAX_DETAIL));
+        e.put("input", clip(LogSanitizer.redactSecrets(input), MAX_DETAIL));
+        e.put("output", clip(LogSanitizer.redactSecrets(output), MAX_DETAIL));
         e.put("detail", true);
         if (subagentSessionId != null) e.put("subagentSessionId", subagentSessionId);
-        append(e);
+        append(e, true);
     }
 
     private void appendModelOutput(RuntimeContext ctx, String replyId, String delta) {
@@ -371,6 +529,14 @@ public class AgentEventStore {
         if (delta == null || delta.isEmpty()) return;
         CallStats stats = toolCalls.get(traceKey(ctx) + ":" + toolCallId);
         if (stats != null && stats.output.length() < MAX_DETAIL) stats.output.append(delta);
+    }
+
+    private static boolean isHighFrequencyDelta(AgentEvent event) {
+        return event instanceof TextBlockDeltaEvent
+                || event instanceof ThinkingBlockDeltaEvent
+                || event instanceof ToolCallDeltaEvent
+                || event instanceof ToolResultTextDeltaEvent
+                || event instanceof ToolResultDataDeltaEvent;
     }
 
     private static String modelInput(ModelCallInput input) {
@@ -399,6 +565,87 @@ public class AgentEventStore {
         return ctx == null ? "-" : str(ctx.get("feishu.traceId"));
     }
 
+    private static String eventName(AgentEvent event) {
+        return switch (event) {
+            case AgentStartEvent e -> e.getName();
+            case ToolCallStartEvent e -> e.getToolCallName();
+            case ToolCallEndEvent e -> e.getToolCallName();
+            case ToolResultStartEvent e -> e.getToolCallName();
+            case ToolResultEndEvent e -> e.getToolCallName();
+            case ToolProgressEvent e -> e.getToolCallName();
+            case ToolResultTextDeltaEvent e -> e.getToolCallName();
+            default -> event.getClass().getSimpleName();
+        };
+    }
+
+    private static String status(AgentEvent event) {
+        return switch (event) {
+            case ToolResultEndEvent e -> String.valueOf(e.getState());
+            case AgentResultEvent ignored -> "RESULT";
+            case AgentEndEvent ignored -> "END";
+            case ModelCallEndEvent ignored -> "END";
+            default -> event.getClass().getSimpleName().endsWith("EndEvent") ? "END" : "START";
+        };
+    }
+
+    private static String toolCallId(AgentEvent event) {
+        return switch (event) {
+            case ToolCallStartEvent e -> e.getToolCallId();
+            case ToolCallEndEvent e -> e.getToolCallId();
+            case ToolResultStartEvent e -> e.getToolCallId();
+            case ToolResultEndEvent e -> e.getToolCallId();
+            case ToolProgressEvent e -> e.getToolCallId();
+            case ToolResultTextDeltaEvent e -> e.getToolCallId();
+            case ToolResultDataDeltaEvent e -> e.getToolCallId();
+            default -> "-";
+        };
+    }
+
+    private static String replyId(AgentEvent event) {
+        return switch (event) {
+            case AgentStartEvent e -> e.getReplyId();
+            case AgentEndEvent e -> e.getReplyId();
+            case ModelCallStartEvent e -> e.getReplyId();
+            case ModelCallEndEvent e -> e.getReplyId();
+            case ToolCallStartEvent e -> e.getReplyId();
+            case ToolCallEndEvent e -> e.getReplyId();
+            case ToolResultStartEvent e -> e.getReplyId();
+            case ToolResultEndEvent e -> e.getReplyId();
+            case ToolProgressEvent e -> e.getReplyId();
+            case ToolResultTextDeltaEvent e -> e.getReplyId();
+            default -> null;
+        };
+    }
+
+    private static String summary(AgentEvent event) {
+        return switch (event) {
+            case AgentStartEvent e -> "name=" + e.getName() + ",role=" + e.getRole();
+            case AgentResultEvent e -> {
+                Msg result = e.getResult();
+                yield result == null ? "" : String.valueOf(result.getTextContent());
+            }
+            case SubagentExposedEvent e -> "subagentId=" + e.getSubagentId() + ",sessionId=" + e.getSessionId();
+            case ModelCallStartEvent ignored -> "model call start";
+            case ModelCallEndEvent ignored -> "model call end";
+            default -> event.getType().name();
+        };
+    }
+
+    private static String str(Object value) {
+        return value == null ? "-" : String.valueOf(value);
+    }
+
+    private static String clip(String value, int max) {
+        if (value == null) return "";
+        String oneLine = value.replace("\n", " ").replace("\r", " ").replace("\t", " ");
+        return oneLine.length() <= max ? oneLine : oneLine.substring(0, max) + "...";
+    }
+
+    private record EventRow(
+            String eventId, long tsEpochMs, String tsText, String eventType,
+            String traceId, String messageId, String sessionId, String parentSessionId,
+            String status, String name, String toolCallId, String summary, String payloadJson) {}
+
     private static final class CallStats {
         private final String name;
         private final String input;
@@ -410,78 +657,5 @@ public class AgentEventStore {
             this.input = str(input);
             this.startNanos = startNanos;
         }
-    }
-
-    private static String eventName(AgentEvent event) {
-        if (event instanceof AgentStartEvent e) return e.getName();
-        if (event instanceof ToolCallStartEvent e) return e.getToolCallName();
-        if (event instanceof ToolCallEndEvent e) return e.getToolCallName();
-        if (event instanceof ToolResultStartEvent e) return e.getToolCallName();
-        if (event instanceof ToolResultEndEvent e) return e.getToolCallName();
-        if (event instanceof ToolProgressEvent e) return e.getToolCallName();
-        if (event instanceof ToolResultTextDeltaEvent e) return e.getToolCallName();
-        return event.getClass().getSimpleName();
-    }
-
-    private static String status(AgentEvent event) {
-        if (event instanceof ToolResultEndEvent e) return String.valueOf(e.getState());
-        if (event instanceof AgentResultEvent) return "RESULT";
-        if (event instanceof AgentEndEvent) return "END";
-        if (event instanceof ModelCallEndEvent) return "END";
-        if (event.getClass().getSimpleName().endsWith("EndEvent")) return "END";
-        return "START";
-    }
-
-    private static String toolCallId(AgentEvent event) {
-        if (event instanceof ToolCallStartEvent e) return e.getToolCallId();
-        if (event instanceof ToolCallEndEvent e) return e.getToolCallId();
-        if (event instanceof ToolResultStartEvent e) return e.getToolCallId();
-        if (event instanceof ToolResultEndEvent e) return e.getToolCallId();
-        if (event instanceof ToolProgressEvent e) return e.getToolCallId();
-        if (event instanceof ToolResultTextDeltaEvent e) return e.getToolCallId();
-        if (event instanceof ToolResultDataDeltaEvent e) return e.getToolCallId();
-        return "-";
-    }
-
-    private static String replyId(AgentEvent event) {
-        if (event instanceof AgentStartEvent e) return e.getReplyId();
-        if (event instanceof AgentEndEvent e) return e.getReplyId();
-        if (event instanceof ModelCallStartEvent e) return e.getReplyId();
-        if (event instanceof ModelCallEndEvent e) return e.getReplyId();
-        if (event instanceof ToolCallStartEvent e) return e.getReplyId();
-        if (event instanceof ToolCallEndEvent e) return e.getReplyId();
-        if (event instanceof ToolResultStartEvent e) return e.getReplyId();
-        if (event instanceof ToolResultEndEvent e) return e.getReplyId();
-        if (event instanceof ToolProgressEvent e) return e.getReplyId();
-        if (event instanceof ToolResultTextDeltaEvent e) return e.getReplyId();
-        return null;
-    }
-
-    private static String summary(AgentEvent event) {
-        if (event instanceof AgentStartEvent e) return "name=" + e.getName() + ",role=" + e.getRole();
-        if (event instanceof AgentResultEvent e) {
-            Msg result = e.getResult();
-            return result == null ? "" : String.valueOf(result.getTextContent());
-        }
-        if (event instanceof SubagentExposedEvent e) {
-            return "subagentId=" + e.getSubagentId() + ",sessionId=" + e.getSessionId();
-        }
-        if (event instanceof ModelCallStartEvent) return "model call start";
-        if (event instanceof ModelCallEndEvent) return "model call end";
-        return event.getType().name();
-    }
-
-    private static String str(Object value) {
-        return value == null ? "-" : String.valueOf(value);
-    }
-
-    private static boolean eq(String a, String b) {
-        return a != null && b != null && a.equals(b);
-    }
-
-    private static String clip(String value, int max) {
-        if (value == null) return "";
-        String oneLine = value.replace("\n", " ").replace("\r", " ").replace("\t", " ");
-        return oneLine.length() <= max ? oneLine : oneLine.substring(0, max) + "...";
     }
 }

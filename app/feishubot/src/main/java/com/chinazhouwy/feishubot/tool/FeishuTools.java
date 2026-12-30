@@ -4,21 +4,23 @@ import com.chinazhouwy.feishubot.ProjectPaths;
 import com.chinazhouwy.feishubot.bot.AgentWorkspace;
 import com.chinazhouwy.feishubot.monitor.AgentEventStore;
 import com.chinazhouwy.feishubot.monitor.ModelRequestLogMiddleware;
-
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.RuntimeContext;
-import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.model.Model;
+import io.agentscope.core.state.AgentStateStore;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
 import io.agentscope.core.tool.Toolkit;
 import io.agentscope.core.tool.subagent.SubAgentConfig;
 import io.agentscope.core.tool.subagent.SubAgentProvider;
 import io.agentscope.core.tool.subagent.SubAgentTool;
-import io.agentscope.extensions.model.openai.OpenAIChatModel;
+import io.agentscope.harness.agent.filesystem.AbstractFilesystem;
 import io.agentscope.harness.agent.filesystem.local.LocalFilesystem;
 import io.agentscope.harness.agent.tool.FilesystemTool;
 import io.agentscope.harness.agent.workspace.LocalFsMode;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.nio.charset.StandardCharsets;
@@ -26,30 +28,30 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.time.LocalDateTime;
+import java.util.concurrent.locks.ReentrantLock;
 import java.util.function.Supplier;
 
-/** 主 Agent 和子 Agent 共用工作区文件工具，记忆文件由应用内部管理。 */
+/** 主 Agent 和子 Agent 共用沙箱工作区文件工具；保留记忆文件由应用内部管理，不可被工具直接改写。 */
 @Component
 public class FeishuTools {
+    private static final Logger log = LoggerFactory.getLogger(FeishuTools.class);
     private static final String WORKSPACE = ".feishu-agent-workspace";
     private static final String WRITE_LOG = "feishu-write-record.log";
-    private static final Object WRITE_LOCK = new Object();
 
+    private final ReentrantLock writeLogLock = new ReentrantLock();
+    private final AbstractFilesystem filesystem;
     private final FilesystemTool fileTools;
-
     private final Path workspace;
-
     private final Path writeLog;
 
     public FeishuTools() {
         this(ProjectPaths.home());
     }
 
-    FeishuTools(Path home) {
+    public FeishuTools(Path home) {
         this.workspace = home.resolve(WORKSPACE).toAbsolutePath().normalize();
         this.writeLog = home.resolve("logs").resolve(WRITE_LOG);
-        // 除了限制路径范围，还要挡住保留文件名和可能指向工作区外的符号链接。
-        this.fileTools = new FilesystemTool(new LocalFilesystem(workspace, LocalFsMode.SANDBOXED, null, 10, null) {
+        this.filesystem = new LocalFilesystem(workspace, LocalFsMode.SANDBOXED, null, 10, null) {
             @Override
             protected Path resolvePath(RuntimeContext context, String key) {
                 Path target = super.resolvePath(context, key);
@@ -67,10 +69,16 @@ public class FeishuTools {
                 }
                 return target;
             }
-        });
+        };
+        this.fileTools = new FilesystemTool(this.filesystem);
     }
 
-    @Tool(name = "read", readOnly = true,
+    /** 供 AgentScope 2.1 ToolResultEvictionMiddleware 复用同一沙箱文件系统卸载超大工具输出。 */
+    public AbstractFilesystem filesystem() {
+        return filesystem;
+    }
+
+    @Tool(name = "read", readOnly = true, evictable = false,
             description = "读取文件内容。编辑前先 read；大文件可用 offset、limit、char_offset、max_chars 分页。")
     public ToolResultBlock read(
             RuntimeContext context,
@@ -116,26 +124,28 @@ public class FeishuTools {
     private void recordWrite(RuntimeContext context, String path, ToolResultBlock result) {
         String sessionId = context == null ? "-" : String.valueOf(context.getSessionId());
         String fileUrl = workspace.resolve(path).toAbsolutePath().normalize().toUri().toString();
-        String line = LocalDateTime.now() + "\nsessionId=" + sessionId + "\npath=" + path + "\nfileUrl=" + fileUrl + "\nresult=" + result.getState() + System.lineSeparator();
-        synchronized (WRITE_LOCK) {
-            try {
-                Files.createDirectories(writeLog.getParent());
-                Files.writeString(writeLog, line, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
-            } catch (Exception e) {
-                // 记录失败不影响工具本身的写入结果。
-                System.err.println("WRITE 记录失败: " + e.getMessage());
-            }
+        String line = LocalDateTime.now() + "\nsessionId=" + sessionId + "\npath=" + path
+                + "\nfileUrl=" + fileUrl + "\nresult=" + result.getState() + System.lineSeparator();
+        writeLogLock.lock();
+        try {
+            Files.createDirectories(writeLog.getParent());
+            Files.writeString(writeLog, line, StandardCharsets.UTF_8, StandardOpenOption.CREATE, StandardOpenOption.APPEND);
+        } catch (Exception e) {
+            log.warn("WRITE 记录失败: {}", e.getMessage());
+        } finally {
+            writeLogLock.unlock();
         }
     }
 
-    /** 组装委派工具。AgentScope 收到 spawn_agent 调用时才执行 provider 创建子 Agent。 */
-    public SubAgentTool createSubAgentTool(OpenAIChatModel model, AgentStateStore stateStore,
-                                          DeepSeekWebTools webTools, AgentEventStore eventStore) {
+    /** 组装子 Agent 委派工具；依赖 Model 抽象而非具体实现，方便离线单测替换模型。 */
+    public SubAgentTool createSubAgentTool(Model model, AgentStateStore stateStore,
+                                           DeepSeekWebTools webTools, AgentEventStore eventStore) {
+        Toolkit sharedSubToolkit = subAgentToolkit(webTools);
         SubAgentProvider<ReActAgent> provider = () -> ReActAgent.builder()
                 .name("feishu-sub-agent")
                 .description("处理一个独立任务的子助手")
                 .model(model)
-                .toolkit(subAgentToolkit(webTools))
+                .toolkit(sharedSubToolkit)
                 .sysPrompt("你是飞书主助手委派的子 Agent，直接完成分配的任务，并用简洁中文汇报结果。需要联网时用 web_search 搜索、用 web_fetch 读原文。")
                 .middleware(new ModelRequestLogMiddleware())
                 .middleware(eventStore.middleware())
@@ -150,11 +160,12 @@ public class FeishuTools {
         return new SubAgentTool(provider, config);
     }
 
-    /** 子 Agent 只装配文件和联网工具，委派入口留在主 Agent。 */
     private Toolkit subAgentToolkit(DeepSeekWebTools webTools) {
         Toolkit toolkit = new Toolkit();
         toolkit.registerTool(this);
-        toolkit.registerTool(webTools);
+        if (webTools != null) {
+            toolkit.registerTool(webTools);
+        }
         return toolkit;
     }
 }
