@@ -2,33 +2,20 @@
 
 > 目标：读完这篇 + 照着代码里的注释，你能明白「页面上每个数字是从哪来的」，
 > 并能自己动手改一个页面的小功能。
-> 所有前端代码都在 `app/studio/` 目录，与 Java 后端**只通过 HTTP/SSE 通信**，互不依赖代码。
+> 所有前端代码都在 `study/studio/` 目录，与 Java 后端**只通过 HTTP/SSE 通信**，互不依赖代码。
 
-## 一、先把项目跑起来
+## 一、归档状态
+
+旧版 task-assistant 后端已移除。Studio 需要 /api/tasks、/api/runs、/api/events/stream 等接口，无法与当前飞书应用联调。下文是当时的界面与交互说明。仅构建前端可从仓库根目录运行以下命令，产物在 study/studio/dist。
 
 ```bash
-# 终端 1：先启动 Java 后端（提供 /api 接口）
-cd /Users/chinazhouwy/doc/MiniHarness
-mvn clean package -DskipTests -pl app/task-assistant -am
-MINIHARNESS_MODEL_MODE=offline java -jar app/task-assistant/target/task-assistant-0.1.0.jar
-
-# 终端 2：启动前端开发服务器（带热更新：改代码浏览器自动刷新）
-cd app/studio
-npm install        # 第一次需要，安装 vue/vite 等依赖
-npm run dev        # 打开 http://localhost:5173
+bash study/studio/build-studio.sh
 ```
-
-开发模式下 Vite（前端构建工具）会把所有 `/api` 开头的请求自动转发给
-`http://127.0.0.1:8080`（见 `app/studio/vite.config.ts`），所以前端代码里写的都是
-相对路径 `/api/...`，不用关心后端在哪个端口。
-
-也可以不跑后端、直接用打包好的单 jar：`java -jar app/task-assistant/target/task-assistant-0.1.0.jar`
-然后访问 http://127.0.0.1:8080（前端已构建并打包进去了）。
 
 ## 二、目录地图（每个文件是干嘛的）
 
 ```text
-app/studio/
+study/studio/
 ├── index.html                 # 唯一的 HTML 文件，只有一个空 <div id="app">
 ├── vite.config.ts             # 构建配置：/api 代理到后端 8080
 ├── src/
@@ -46,7 +33,7 @@ app/studio/
 │       ├── RunInspectorView.vue       # 单次执行体检报告（节点/事件/输出 JSON）
 │       ├── WorkflowCanvasView.vue     # 流程图可视化（Vue Flow）
 │       └── EvolutionReviewView.vue    # 自进化实验：候选/评测/批准/拒绝/回滚
-└── docs/STUDIO-GUIDE.md       # 本文档
+└── README.md       # 本文档
 ```
 
 **阅读顺序建议**：`main.ts` → `App.vue` → `router/index.ts` → `api/client.ts` →

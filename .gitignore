@@ -4,6 +4,7 @@ target/
 
 # IDE
 .idea/
+.openidea/
 *.iml
 .vscode/
 *.swp
@@ -29,8 +30,6 @@ data/
 .feishu-agent-workspace/
 
 # Studio 前端构建产物与依赖
-app/studio/node_modules/
-app/studio/dist/
-# 前端构建产物拷贝进应用的静态目录（构建脚本生成，不入库）
-app/task-assistant/src/main/resources/static/
+study/studio/node_modules/
+study/studio/dist/
 /.archify/

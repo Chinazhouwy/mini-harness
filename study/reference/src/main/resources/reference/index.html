@@ -1,0 +1,197 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>MiniHarness · 工作助手</title>
+<style>
+*{box-sizing:border-box}body{margin:0;color:#192f37;font:15px/1.65 system-ui,-apple-system,sans-serif;background:#fff}button,input,textarea,select{font:inherit;color:inherit}button,select,summary{cursor:pointer}button{background:none;border:0;padding:7px 11px;border-radius:9px;text-align:left;transition:background .16s}button:hover{background:#edf3f1}button:disabled{opacity:.55;cursor:wait}a{color:#09634e}h1,h2,h3,p{margin:0}h1{font-size:clamp(25px,3vw,36px);letter-spacing:-.05em;font-weight:650;line-height:1.3}h2{font-size:18px}h3{font-size:14px;margin-bottom:6px}small,.sub{font-size:12px;color:#637881}main{height:100dvh;display:grid;grid-template-columns:225px minmax(0,1fr) 320px}aside,section,article{min-height:0;min-width:0}aside{display:flex;flex-direction:column;background:#132e33;color:#ecf6f3;padding:22px 15px;gap:17px}.logo{display:flex;align-items:center;font-size:18px;gap:10px;font-weight:650;letter-spacing:-.3px}.brand{font:bold 18px/34px monospace;display:inline-block;text-align:center;width:34px;border-radius:10px;background:#c8ee96;color:#14392f}.new{border:1px solid #47706d;padding:10px 14px}aside button:hover,aside .selected{background:#284a4c}aside small{color:#a1bebb;padding-left:9px}.rooms{overflow:auto;flex:1}.rooms button{display:block;width:100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin:2px 0}.rooms button::before{content:'◌';color:#a7c9b2;margin-right:9px}
+section{display:flex;flex-direction:column}header,.line,footer,nav{display:flex;align-items:center;gap:9px}header{flex-shrink:0;min-height:68px;padding:0 5%;border-bottom:1px solid #e9edec}header b{flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+header small{border-radius:20px;background:#eff6ec;padding:4px 11px;color:#426d47}.scroll{min-height:0;overflow:auto;flex:1;scrollbar-width:thin}
+#feed{width:min(90%,800px);margin:0 auto;padding:24px 0}.empty{padding-top:clamp(18px,10vh,130px)}.empty p{margin:12px 0 25px;color:#647881}.empty .brand{margin-bottom:18px;background:#ecf4e3;width:48px;line-height:48px;font-size:24px}.suggest{width:100%;display:flex;align-items:center;justify-content:space-between;padding:13px 16px;margin-bottom:10px;border:1px solid #dce5e3;font-size:14px}.suggest:after{content:'↗';color:#187558}
+.bubble{border-radius:19px 19px 3px 19px;background:#ebf2ed;max-width:87%;margin:10px 0 19px auto;padding:11px 18px;width:fit-content;white-space:pre-wrap;overflow-wrap:anywhere}
+.reply,.detail{white-space:pre-wrap;overflow-wrap:anywhere}.reply{margin:8px 0 24px;line-height:1.9}.reply strong{color:#0c5d49}.reply code{padding:2px 5px;background:#eef3f2;border-radius:5px}.reply pre{background:#193237;color:#f1fbf9;white-space:pre-wrap;padding:16px;border-radius:12px}
+.flag{font-size:12px;color:#19644e;display:inline-block;padding:2px 7px;border-radius:6px;background:#e8f5e9}.error{color:#a54422}.composer{flex-shrink:0;width:min(90%,800px);margin:0 auto 20px;border:1px solid #cddbd6;border-radius:19px;padding:12px;box-shadow:0 5px 22px #2238310b}.composer:focus-within{border-color:#389676}.composer textarea{width:100%;resize:none;border:none;outline:none;max-height:26vh;padding:4px 6px;display:block;background:transparent}.primary{background:#106450;color:#fff;text-align:center;padding:8px 18px}.primary:hover{background:#074e40}footer{margin-top:8px;font-size:13px}.push{margin-left:auto}footer label{display:flex;gap:3px;align-items:center}input[type=checkbox]{accent-color:#146247}
+article{background:#f6f8f7;border-left:1px solid #e4eae7;display:flex;flex-direction:column}nav{gap:3px;border-bottom:1px solid #e4eae7;height:68px;flex-shrink:0;padding:0 12px}nav button{padding:6px 11px;font-size:14px;flex:1;text-align:center;white-space:nowrap}nav .selected{background:#dceee5;color:#105440;font-weight:600}#panel{padding:18px 16px;overflow-y:auto;font-size:14px}#panel p{margin:10px 0;color:#62757a;font-size:13px}
+.card{padding:13px;background:white;border:1px solid #dfe6e2;border-radius:12px;margin:12px 0;overflow-wrap:anywhere}.card .line{flex-wrap:wrap;gap:3px;margin-top:6px}.card button{padding:4px 8px;font-size:13px;color:#066446}.card button.error{color:#ac482e}.card .detail{max-height:235px;overflow:auto}.approval{background:#fff9e9;border-color:#efddb5}.approval button.primary{background:#875114;color:white;padding:7px 12px}details{font-size:13px;color:#556c70;margin-bottom:12px}details p{margin-top:6px}dialog{border:0;border-radius:18px;box-shadow:0 12px 50px #15292130;width:min(92%,480px);padding:26px}dialog::backdrop{background:#142f3660}dialog label{display:block;font-size:13px;margin:13px 0}dialog input,dialog textarea,dialog select{display:block;width:100%;border:1px solid #cddbd6;border-radius:9px;padding:10px;margin-top:5px}dialog textarea{resize:vertical}dialog .line{justify-content:flex-end;margin-top:16px}
+#notice{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:#183b37;color:white;border-radius:9px;padding:10px 20px;z-index:9;max-width:90%}#notice:empty,.mobile,[hidden]{display:none!important}
+@media(max-width:1080px){main{grid-template-columns:185px minmax(0,1fr) 270px}nav button{padding:6px 4px}}
+@media(max-width:900px){main{display:block}section{height:100dvh}aside,article{display:none;position:fixed;z-index:3;inset:0 0 0 auto;width:min(90vw,365px);box-shadow:0 0 0 120vw #10282f55}aside{inset:0 auto 0 0}aside.open,article.open{display:flex}.mobile{display:inline-block!important}header{padding:0 10px;min-height:58px}header small{display:none}.composer{margin-bottom:12px}nav{height:58px}footer button{padding:6px}footer{gap:4px}.empty{padding-top:4vh}}
+</style>
+</head>
+<body>
+<main>
+<aside id="left">
+<div class="logo"><span class="brand">M/</span>MiniHarness<button class="mobile push" onclick="closePanels()">×</button></div>
+<button class="new" onclick="edit('create')">＋　新建会话</button>
+<small>我的会话</small><div id="rooms" class="rooms"></div>
+<a href="guide" target="_blank" rel="noopener" style="color:#cce7da;padding:0 9px;font-size:13px">项目源码与知识索引 ↗</a>
+<small>个人空间 · 上海时间<br>文件与记忆按会话分开</small>
+</aside>
+<section>
+<header><button class="mobile" onclick="show('left')">☰</button><b id="title">工作助手</b><small id="model">正在连接</small><button class="mobile" onclick="show('right')">工作区</button></header>
+<div id="stream" class="scroll"><div id="feed" aria-live="polite"></div></div>
+<form class="composer" id="compose">
+<textarea id="question" rows="2" maxlength="12000" placeholder="输入消息，或上传一份文件…" required></textarea>
+<footer><button type="button" onclick="pick()">＋ 文件</button><button type="button" onclick="edit('schedule')">◷ 定时</button><label><input id="search" type="checkbox">本轮联网</label><button id="send" class="primary push">发送 ↑</button></footer>
+</form>
+</section>
+<article id="right">
+<nav id="nav"><button>文件</button><button>任务</button><button>记忆</button><button>动态</button><button class="mobile" onclick="closePanels()">×</button></nav>
+<div id="panel"></div>
+</article>
+</main>
+<input type="file" hidden id="upload" accept=".txt,.csv,.md,.json,.log">
+<dialog id="editor"><form id="fields">
+<h2 id="heading"></h2>
+<label id="nameBox">会话名<input id="name" maxlength="100"></label>
+<div id="timing"><label>执行方式 · 上海时间<select id="mode"><option value="daily">每天</option><option value="weekday">工作日（周一至周五）</option><option value="once">指定日期执行一次</option><option value="cron">Spring Cron</option></select></label>
+<label id="clockBox">时间<input id="clock" type="time" value="09:00"></label>
+<label id="dateBox" hidden>日期和时间<input id="date" type="datetime-local"></label>
+<label id="cronBox" hidden>六段表达式，秒位为 0<input id="cron" value="0 0 9 * * MON-FRI"></label></div>
+<label id="bodyBox"><span id="label"></span><textarea rows="6" id="body" maxlength="4000"></textarea></label>
+<small id="hint"></small><p class="error" id="issue"></p>
+<div class="line"><button type="button" onclick="el('editor').close()">取消</button><button class="primary" id="save">保存</button></div>
+</form></dialog>
+<div id="notice" role="status"></div>
+<script>
+const el=id=>document.getElementById(id);
+let room=location.hash.slice(1)||'home', state, tab=0, mode, notice, last='', generation=0;
+const time=n=>new Date(n).toLocaleString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false});
+function node(tag,t='',c=''){const n=document.createElement(tag);n.className=c;n.textContent=t;return n}
+function btn(t,fn,c=''){let b=node('button',t,c);b.onclick=fn;return b}
+function toast(t){clearTimeout(notice);el('notice').textContent=t;notice=setTimeout(()=>el('notice').textContent='',4000)}
+function closePanels(){el('right').classList.remove('open');el('left').classList.remove('open')}
+function show(id){closePanels();el(id).classList.add('open')}
+function changeTab(i){tab=i;panel()}
+[...el('nav').children].slice(0,4).forEach((b,i)=>b.onclick=()=>changeTab(i));
+async function api(action='',data={}){
+ const res=await fetch('api/'+encodeURIComponent(room)+(action?'/'+action:''),action?{method:'POST',headers:{'X-Assistant':'1','Content-Type':'application/json'},body:JSON.stringify({search:false,...data})}:{cache:'no-store'});
+ if(!res.ok){const err=await res.json().catch(()=>({}));throw Error(err.error||'操作失败 · HTTP '+res.status)}
+ return res.json()
+}
+async function act(action,data={},message='已完成'){
+ try{const result=await api(action,data);toast(message);await refresh();return result}catch(e){toast(e.message)}
+}
+function switchRoom(id){room=id;location.hash=id;state=null;last='';el('feed').replaceChildren();el('panel').replaceChildren();el('question').value='';el('search').checked=false;closePanels();refresh(true)}
+window.onhashchange=()=>{const k=location.hash.slice(1)||'home';if(k!==room)switchRoom(k)};
+async function refresh(force=false){
+ const g=++generation;
+ try{
+  const s=await api();if(g!==generation)return;
+  const snapshot=JSON.stringify(s);if(last===snapshot)return;last=snapshot;
+  const box=el('stream'),bottom=force||!state||box.scrollHeight-box.scrollTop-box.clientHeight<120;
+  const opened=[...document.querySelectorAll('details[open]')].map(v=>v.id);
+  state=s;el('model').textContent=s.model;el('title').textContent=s.room.title;
+  el('rooms').replaceChildren(...s.rooms.map(r=>btn(r.title,()=>switchRoom(r.id),r.id===room?'selected':'')));
+  const feed=el('feed');feed.replaceChildren();
+  if(!s.runs.length){
+   let empty=node('div','','empty');empty.append(node('span','M/','brand'),node('h1','今天要处理什么？'),node('p','上传文件后可以直接提问，也可以安排助手定时整理。'));
+   for(let t of ['帮我整理这个会话里的文件，列出重点和待办','每天早上 9 点提醒我检查今天的计划','记住我喜欢先看结论，再看依据'])empty.append(btn(t,()=>{el('question').value=t;el('question').focus()},'suggest'));
+   feed.append(empty);
+  }
+  for(const r of [...s.runs].reverse())renderRun(feed,r,opened);
+  for(const d of s.drafts){
+    const card=node('div','','card approval'),line=node('div','','line');
+    card.append(node('h3','等待确认 · '+({TASK:'定时任务',MEMORY:'替换会话记忆',FILE:'保存文件'})[d.kind]),node('b',d.title),node('div',d.body,'detail'));
+    line.append(btn('确认执行',()=>act('approve',{key:d.id},'已确认并执行'),'primary'),btn('拒绝',()=>act('reject',{key:d.id},'已拒绝')));card.append(line);feed.append(card)
+  }
+  panel();if(bottom)box.scrollTop=box.scrollHeight;
+ }catch(e){if(room!=='home'&&e.message==='会话不存在')switchRoom('home');else toast(e.message)}
+}
+function answer(text){
+ const box=node('div','','reply');
+ for(const part of text.split(/(```[\s\S]*?```|\*\*[^*\n]+\*\*|`[^`\n]+`)/g)){
+  if(part.startsWith('```'))box.append(node('pre',part.slice(3,-3)));
+  else if(part.startsWith('**'))box.append(node('strong',part.slice(2,-2)));
+  else if(part.startsWith('`'))box.append(node('code',part.slice(1,-1)));
+  else box.append(document.createTextNode(part))
+ }
+ return box
+}
+function renderRun(feed,r,opened){
+ feed.append(node('div',r.question,'bubble'));
+ const line=node('div','','line');
+ line.append(node('span',({CHAT:'工作助手',TIMER:'定时执行',EXPORT:'文件服务'})[r.kind],'flag'),node('small',time(r.created)));
+ feed.append(line);
+ const events=state.events.filter(e=>e.run_id===r.id).reverse();
+ if(events.length){
+  const log=node('details');log.id='log'+r.seq;log.open=opened.includes(log.id);log.append(node('summary','执行记录 · '+events.length+' 条'));
+  for(const e of events)log.append(node('p',time(e.created)+'　'+e.phase+' · '+e.detail));feed.append(log)
+ }
+ if(r.progress)feed.append(node('small',r.progress));
+ if(r.status==='DONE')feed.append(answer(r.answer));
+ else if(r.status==='FAILED'){
+  feed.append(node('div',r.failure,'error'),btn('重新执行',()=>r.kind==='CHAT'?act('chat',{body:r.question,key:crypto.randomUUID()},'已重新提交'):act('retry',{key:r.id},'已重新排队')))
+ }else feed.append(node('p',r.status==='READY'?(r.failure?'等待重试…':'正在排队…'):'正在处理…','reply'));
+}
+function panel(){
+ if(!state)return;const s=state,v=el('panel');v.replaceChildren();
+ [...el('nav').children].forEach((b,i)=>b.classList.toggle('selected',tab===i));
+ if(tab===0){
+ v.append(node('h2','会话文件'),node('p','UTF-8 文本，单个最多 50 万字符。支持 TXT、Markdown、CSV、JSON 和日志。'),btn('上传文件',pick,'primary'),btn('导出会话',()=>act('export',{key:crypto.randomUUID()},'正在生成 CSV')));
+ for(const f of s.files){
+  const c=node('div','','card'),a=node('a','下载');a.href='api/'+encodeURIComponent(room)+'/download/'+encodeURIComponent(f.id);
+  const line=node('div','','line');line.append(a,btn('问助手',()=>{el('question').value='请读取文件「'+f.name+'」（ID '+f.id+'），概括主要内容。';closePanels();el('question').focus()}),btn('删除',()=>{if(confirm('删除文件 '+f.name+'？历史回答中的内容仍会保留。'))act('deleteFile',{key:f.id})},'error'));
+  c.append(node('h3',f.name),node('small',f.size+' 字符 · '+time(f.created)),line);v.append(c)
+ }
+ }else if(tab===1){
+ v.append(node('h2','定时任务'),node('p','按上海时间执行。结果发送到本会话。暂停不会中止已开始的执行。'),btn('＋ 创建任务',()=>edit('schedule'),'primary'));
+ for(const j of s.jobs){
+ const c=node('div','','card'),line=node('div','','line'),ended=!j.enabled&&!j.schedule.startsWith('0 ')&&j.due<Date.now();
+ c.append(node('h3',j.instruction),node('small',j.schedule),node('p',j.enabled?'下次 '+time(j.due):ended?'已结束':'已暂停'));
+ line.append(btn('立即执行',()=>act('run',{key:j.id},'已加入队列')));
+ if(!ended)line.append(btn(j.enabled?'暂停':'恢复',()=>act(j.enabled?'pause':'resume',{key:j.id})));line.append(btn('删除',()=>{if(confirm('删除任务定义？已触发的执行和历史记录将保留。'))act('deleteJob',{key:j.id})},'error'));c.append(line);v.append(c)
+ }
+ }else if(tab===2){
+ v.append(node('h2','长期记忆'),node('p','只用于当前会话。你可以直接修改，或让助手提出更新申请。'),node('div',s.room.memory||'还没有保存的偏好。','card detail'),btn('编辑记忆',()=>edit('memory'),'primary'));
+ }else{
+ v.append(node('h2','站内通知'));for(const n of s.notes)v.append(node('p',time(n.created)+' · '+n.note));
+ v.append(node('h3','最近执行'));for(const e of s.events.slice(0,25)){const c=node('div','','card');c.append(node('b',e.phase+' · '+e.detail),node('p',time(e.created)+' · 第 '+e.epoch+' 次执行'));v.append(c)}
+ }
+}
+function pick(){el('upload').click()}
+el('upload').onchange=async e=>{
+ const file=e.target.files[0];if(!file)return;
+ const target=room;
+ try{
+ if(file.size>1500000)throw Error('文件过大');
+ const body=new TextDecoder('utf-8',{fatal:true}).decode(await file.arrayBuffer());
+ if(room!==target)throw Error('会话已切换，请重新选择文件');
+ if(await act('upload',{title:file.name,body},'文件已保存')){changeTab(0);show('right')}
+ }catch(err){toast(err.message)}finally{e.target.value=''}
+};
+function edit(type){
+ if(!state)return;mode=type;el('issue').textContent='';
+ el('heading').textContent={create:'新建会话',memory:'编辑会话记忆',schedule:'创建定时任务'}[mode];
+ el('nameBox').hidden=type!=='create';el('timing').hidden=type!=='schedule';el('bodyBox').hidden=type==='create';
+ el('label').textContent=type==='memory'?'在每轮对话中使用的偏好':'需要助手执行什么？';
+ el('body').value=type==='memory'?state.room.memory:'';el('name').value='';
+ el('hint').textContent=type==='schedule'?'每次触发都会调用模型，产生相应费用。定时入口不能创建新任务或联网。':'';
+ el('editor').showModal()
+}
+el('mode').onchange=()=>{
+ const m=el('mode').value;el('dateBox').hidden=m!=='once';el('cronBox').hidden=m!=='cron';el('clockBox').hidden=!['daily','weekday'].includes(m)
+};
+el('fields').onsubmit=async e=>{
+ e.preventDefault();el('save').disabled=true;
+ try{
+ let title=el('name').value.trim();const m=el('mode').value;
+ if(mode==='schedule'){
+ const [h,t]=el('clock').value.split(':').map(Number);
+ title=m==='once'?el('date').value:m==='cron'?el('cron').value.trim():'0 '+t+' '+h+' * * '+(m==='daily'?'*':'MON-FRI')
+ }
+ const result=await api(mode,{title,body:el('body').value});el('editor').close();
+ if(mode==='create')switchRoom(result.id);else{changeTab(mode==='memory'?2:1);await refresh();toast('已保存')}
+ }catch(err){el('issue').textContent=err.message}finally{el('save').disabled=false}
+};
+el('compose').onsubmit=async e=>{
+ e.preventDefault();const input=el('question'),body=input.value.trim();if(!body||el('send').disabled)return;
+ el('send').disabled=true;
+ try{await api('chat',{body,key:crypto.randomUUID(),search:el('search').checked});input.value='';el('search').checked=false;await refresh(true)}
+ catch(err){toast(err.message)}finally{el('send').disabled=false;input.focus()}
+};
+el('question').onkeydown=e=>{if(e.key==='Enter'&&!e.shiftKey&&!e.isComposing){e.preventDefault();el('compose').requestSubmit()}};
+async function tick(){if(!document.hidden)await refresh();setTimeout(tick,state?.runs.some(r=>['READY','RUNNING'].includes(r.status))?1200:9000)}
+tick();
+</script></body></html>
