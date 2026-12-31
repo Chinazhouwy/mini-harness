@@ -149,7 +149,7 @@ def run_case(plan,source,sha,ticker,window,parts,delay):
         data_source='quant-history15'+(' + FRED '+plan['series'] if sha else ''),
         data_gaps=risk,ai_summary=f"次日可交易开盘执行，冷却{plan['cooldown']}日，候选{len(orders)}次，扫描中跳过{data['skipped']}个对齐缺口或拆分邻近日。",
         risk_warnings='研究试算，不参与排名。'+risk,model='deepseek-v4.1-flash-fast')
-    payload['request_id']='study-'+hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()[:40]
+    payload['request_id']='study-v6-'+hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()[:40]
     result=call('research-save',payload)
     if result['scorable'] or result['alert_authorized']: raise ValueError('研究隔离失败')
     return dict(name=name,id=result['run_id'],strategy=result['strategy'],hold=result['hold'],start=data['start'],end=data['end'])

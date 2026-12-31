@@ -42,7 +42,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Asia/Shanghai")
-ENGINE_VERSION = "trusted-scorer-v5"
+ENGINE_VERSION = "trusted-scorer-v6"
 STATE_DIR = Path(os.environ.get("STATE_DIRECTORY", "/var/lib/quant-research-ideas"))
 DATA_DIR = Path(os.environ.get("QUANT_DATA_DIR", "/data/quant-history15"))
 
@@ -363,6 +363,15 @@ def load_bars_and_factors(symbol: str) -> dict[str, Any]:
                         div_cash = float(entry[3]) if entry[3] else 0.0
                         if split_mult > 0 and math.isfinite(split_mult) and math.isfinite(div_cash):
                             events_by_date[ed] = (split_mult, div_cash)
+
+    if sub == "etf":
+        # 新浪后复权价格 = 原价 × 累计份额倍数 + 累计现金。只派发本次增量。
+        previous_split, previous_cash = 1.0, 0.0
+        for day, (split, cash) in sorted(events_by_date.items()):
+            if cash < previous_cash or split < previous_split:
+                raise ValueError("ETF 累计复权因子下降，无法可靠还原派息或合并份额")
+            events_by_date[day] = (split / previous_split, (cash - previous_cash) / split)
+            previous_split, previous_cash = split, cash
 
     # 按生效日独立计算 ETF 累计份额拆分倍数（跨停牌日时以上一个有效收盘价对比，避免 NaN 漏判）。
     etf_cum_splits: list[float] = []

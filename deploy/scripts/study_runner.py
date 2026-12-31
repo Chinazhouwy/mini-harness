@@ -23,7 +23,7 @@ def simulate(p):
     if not market.index.is_unique:
         raise ValueError("duplicate sessions")
     splits={pd.Timestamp(day):float(split) for day,_,split,_ in json.loads(base.with_suffix('.factors').read_text())}
-    factors=[math.prod(v for d,v in splits.items() if d<=t) for t in market.index]
+    factors=[max((v for d,v in splits.items() if d<=t), default=1.0) for t in market.index]
     if p['lag']:
         nav=pd.read_parquet(root/'fund'/(p['ticker'][2:]+'.parquet')).set_index('date')
         nav.index=pd.to_datetime(nav.index)

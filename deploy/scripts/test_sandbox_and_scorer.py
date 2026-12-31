@@ -72,6 +72,18 @@ class CodexAuditRegressionTest(unittest.TestCase):
         self.state_dir.mkdir()
         self.data_dir.mkdir()
 
+    def test_cumulative_etf_cash_and_share_factors(self):
+        days = make_synthetic_etf_parquet(self.data_dir)
+        rows = [[str(days[5]), 1, 2, 1.126], [str(days[4]), 1, 2, 0.88],
+                [str(days[3]), 1, 1, 0.88], [str(days[2]), 1, 1, 0.757]]
+        (self.data_dir / 'etf/sh513100.factors').write_text(json.dumps(rows))
+        with patch.object(saver, 'DATA_DIR', self.data_dir):
+            factors = saver.load_bars_and_factors('513100')['factors']
+        self.assertAlmostEqual(factors[days[3]][1], 0.123)
+        self.assertEqual(factors[days[4]], (2, 0))
+        self.assertEqual(factors[days[5]][0], 1)
+        self.assertAlmostEqual(factors[days[5]][1], 0.123)
+
     def tearDown(self):
         self.tmp.cleanup()
 
