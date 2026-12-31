@@ -28,6 +28,7 @@ LockPersonality=yes
 RestrictAddressFamilies=AF_UNIX
 SystemCallFilter=@system-service
 SystemCallFilter=~@privileged @resources @mount @reboot @swap @module @raw-io
+SystemCallErrorNumber=EPERM
 MemoryMax=512M
 CPUQuota=150%
 TasksMax=32
