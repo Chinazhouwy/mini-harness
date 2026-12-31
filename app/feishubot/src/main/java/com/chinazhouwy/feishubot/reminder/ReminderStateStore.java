@@ -68,20 +68,43 @@ public final class ReminderStateStore {
         });
     }
 
-    public boolean recordControl(String eventKey, String chatId, LocalDate day, String mode, String label, String detail) {
+    public boolean recordFeedback(String eventKey, String chatId, LocalDate day,
+                                  ReminderControlPolicy.ParsedFeedback fb, String rawLabel, String detail) {
+        String key = chatId + "#" + day + "#" + fb.scope();
+        boolean global = ReminderControlPolicy.GLOBAL_SCOPE.equals(fb.scope());
         long now = System.currentTimeMillis();
-        return db.write(conn -> {
+        return db.writeTransaction(conn -> {
             try (PreparedStatement ps = conn.prepareStatement(
                     "INSERT OR IGNORE INTO reminder_controls " +
                     "(event_key, chat_id, day, mode, label, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)")) {
-                ps.setString(1, eventKey);
+                ps.setString(1, global ? eventKey : "item:" + eventKey);
                 ps.setString(2, chatId);
                 ps.setString(3, day.toString());
-                ps.setString(4, mode);
-                ps.setString(5, label);
+                ps.setString(4, fb.mode());
+                ps.setString(5, rawLabel);
                 ps.setString(6, detail);
                 ps.setLong(7, now);
-                return ps.executeUpdate() == 1;
+                if (ps.executeUpdate() == 0) return false;
+            }
+            if ("wait".equals(fb.mode())) return true;
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT OR REPLACE INTO reminder_item_states " +
+                    "(chat_day_scope, chat_id, day, scope, mode, label, filled_amount, filled_unit, " +
+                    "remaining_amount, remaining_unit, fill_price, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+                ps.setString(1, key);
+                ps.setString(2, chatId);
+                ps.setString(3, day.toString());
+                ps.setString(4, fb.scope());
+                ps.setString(5, fb.mode());
+                ps.setString(6, rawLabel);
+                ps.setString(7, fb.filledAmount() == null ? null : fb.filledAmount().toPlainString());
+                ps.setString(8, fb.filledUnit());
+                ps.setString(9, fb.remainingAmount() == null ? null : fb.remainingAmount().toPlainString());
+                ps.setString(10, fb.remainingUnit());
+                ps.setString(11, fb.fillPrice() == null ? null : fb.fillPrice().toPlainString());
+                ps.setLong(12, now);
+                ps.executeUpdate();
+                return true;
             }
         });
     }
@@ -91,6 +114,7 @@ public final class ReminderStateStore {
             try (PreparedStatement ps = conn.prepareStatement(
                     "SELECT event_key, chat_id, day, mode, label, detail, created_at " +
                     "FROM reminder_controls WHERE chat_id = ? AND day = ? " +
+                    "AND event_key NOT LIKE 'item:%' AND mode <> 'wait' " +
                     "ORDER BY created_at DESC, rowid DESC LIMIT 1")) {
                 ps.setString(1, chatId);
                 ps.setString(2, day.toString());
@@ -192,32 +216,6 @@ public final class ReminderStateStore {
     public record ControlRecord(
             String eventKey, String chatId, String day,
             String mode, String label, String detail, long createdAt) {}
-
-    public void upsertItemState(String chatId, LocalDate day, ReminderControlPolicy.ParsedFeedback fb, String rawLabel) {
-        String key = chatId + "#" + day + "#" + fb.scope();
-        long now = System.currentTimeMillis();
-        db.write(conn -> {
-            try (PreparedStatement ps = conn.prepareStatement(
-                    "INSERT OR REPLACE INTO reminder_item_states " +
-                    "(chat_day_scope, chat_id, day, scope, mode, label, filled_amount, filled_unit, " +
-                    "remaining_amount, remaining_unit, fill_price, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
-                ps.setString(1, key);
-                ps.setString(2, chatId);
-                ps.setString(3, day.toString());
-                ps.setString(4, fb.scope());
-                ps.setString(5, fb.mode());
-                ps.setString(6, rawLabel);
-                ps.setString(7, fb.filledAmount() == null ? null : fb.filledAmount().toPlainString());
-                ps.setString(8, fb.filledUnit());
-                ps.setString(9, fb.remainingAmount() == null ? null : fb.remainingAmount().toPlainString());
-                ps.setString(10, fb.remainingUnit());
-                ps.setString(11, fb.fillPrice() == null ? null : fb.fillPrice().toPlainString());
-                ps.setLong(12, now);
-                ps.executeUpdate();
-                return null;
-            }
-        });
-    }
 
     public Optional<ItemState> itemState(String chatId, LocalDate day, String scope) {
         String key = chatId + "#" + day + "#" + scope;

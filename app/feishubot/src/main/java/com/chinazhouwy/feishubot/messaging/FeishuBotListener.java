@@ -155,6 +155,11 @@ public class FeishuBotListener {
             String messageId = message.getMessageId();
             String chatId = message.getChatId();
 
+            if (credentials.boundChatId() != null &&
+                    (!credentials.boundChatId().equals(chatId) || !"p2p".equals(message.getChatType()))) {
+                log.warn("忽略非绑定私聊消息");
+                return;
+            }
             if (!accessGuard.isAllowed(openId)) {
                 log.warn("拒绝未授权发送者 openId={} chatId={} messageId={}",
                         LogSanitizer.maskId(openId), LogSanitizer.maskId(chatId), messageId);

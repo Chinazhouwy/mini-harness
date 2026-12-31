@@ -166,7 +166,7 @@ public final class MarketObservationService {
             }
             String messageId;
             if (interactive) {
-                String cardJson = buildObservationCardJson(label, draft.bodyText(), today);
+                String cardJson = buildObservationCardJson(label, draft.bodyText(), today, activeNow);
                 messageId = sender.sendRawCard(chatId, cardJson, idemUuid);
             } else {
                 String plain = "行情观察 · 未启用买卖策略\n" + draft.bodyText() + "\n" + label + " · 回复「暂停」停催";
@@ -251,15 +251,15 @@ public final class MarketObservationService {
         String key = "card:" + (eventId == null || eventId.isBlank() ? UUID.randomUUID() : eventId);
         dispatchLock.lock();
         try {
-            boolean fresh = stateStore.recordControl(key, openChatId, today, mode,
-                    ReminderControlPolicy.GLOBAL_SCOPE.equals(scope) ? control : (scope + " " + control), detail);
-            if (!fresh) {
+            if (!ReminderControlPolicy.GLOBAL_SCOPE.equals(scope) && !FOCUS_SCOPES.contains(scope)) {
+                return new CardFeedbackResult("error", "该标的不在当前观察范围");
+            }
+            var feedback = new ReminderControlPolicy.ParsedFeedback(mode, scope, null, null, null, null, null);
+            if (!stateStore.recordFeedback(key, openChatId, today, feedback, control, detail)) {
                 return new CardFeedbackResult("info", "已处理过本次反馈");
             }
-            if (!ReminderControlPolicy.GLOBAL_SCOPE.equals(scope)) {
-                ReminderControlPolicy.ParsedFeedback itemFb = new ReminderControlPolicy.ParsedFeedback(
-                        mode, scope, null, null, null, null, null);
-                stateStore.upsertItemState(openChatId, today, itemFb, control);
+            if (FOCUS_SCOPES.contains(scope)) {
+                return new CardFeedbackResult("info", OBSERVED_SYMBOLS.get(scope) + " · 已记录" + control);
             }
         } finally {
             dispatchLock.unlock();
@@ -285,9 +285,9 @@ public final class MarketObservationService {
         try {
             ReminderStateStore.ItemState prev = stateStore.itemState(chatId, today, parsed.scope()).orElse(null);
             effective = ReminderControlPolicy.mergeWithPrevious(parsed, prev);
-            stateStore.upsertItemState(chatId, today, effective, text.strip());
-            if (ReminderControlPolicy.GLOBAL_SCOPE.equals(effective.scope())) {
-                stateStore.recordControl(key, chatId, today, effective.mode(), text.strip(), effective.formatDetail().orElse(null));
+            if (!stateStore.recordFeedback(key, chatId, today, effective, text.strip(),
+                    effective.formatDetail().orElse(null))) {
+                return "已处理过本次反馈";
             }
         } finally {
             dispatchLock.unlock();
@@ -320,8 +320,9 @@ public final class MarketObservationService {
         LocalDate today = now.toLocalDate();
         try {
             Map<String, Quote> quotes = quoteProvider.fetch();
-            boolean fresh = quotes.values().stream()
+            boolean fresh = activeScopes.stream().map(quotes::get)
                     .allMatch(q -> {
+                        if (q == null) return false;
                         long age = Duration.between(q.timestamp(), now).getSeconds();
                         return age >= -120 && age <= 180;
                     });
@@ -401,7 +402,8 @@ public final class MarketObservationService {
                     q.name(), q.price(), q.changePct(), diffText));
         }
         if (!anyChanged && shown > 0) {
-            sb.append("｜继续等（观察标的报价较上次快照无变化，未执行策略判断）。");
+            return "继续等（" + String.join("、", activeScopes.stream().map(OBSERVED_SYMBOLS::get).toList())
+                    + "较上次无变化，未执行策略判断）。";
         }
         return sb.toString();
     }
@@ -428,7 +430,15 @@ public final class MarketObservationService {
         }
     }
 
-    static String buildObservationCardJson(String label, String text, LocalDate day) {
+    static String buildObservationCardJson(String label, String text, LocalDate day, List<String> active) {
+        var itemActions = FOCUS_SCOPES.stream().map(code -> {
+            boolean enabled = active.contains(code);
+            return Map.of("tag", "button",
+                    "text", Map.of("tag", "plain_text", "content",
+                            (enabled ? "暂停" : "恢复") + OBSERVED_SYMBOLS.get(code)),
+                    "value", Map.of("scope", code, "control", enabled ? "暂停提醒" : "继续提醒",
+                            "day", day.toString()));
+        }).toList();
         Map<String, Object> card = Map.of(
                 "config", Map.of("enable_forward", false, "wide_screen_mode", true),
                 "header", Map.of(
@@ -439,6 +449,7 @@ public final class MarketObservationService {
                         Map.of("tag", "note", "elements", List.of(Map.of(
                                 "tag", "plain_text",
                                 "content", label + " · 仅控制提醒，未代下单。也可回复「暂停」或直接提问。"))),
+                        Map.of("tag", "action", "actions", itemActions),
                         Map.of("tag", "action", "actions", List.of(
                                 Map.of("tag", "button",
                                         "text", Map.of("tag", "plain_text", "content", "暂停提醒"),

@@ -252,9 +252,13 @@ class FeishuGatewayAndQuantTest {
             FeishuMessageDedupStore dedup = new FeishuMessageDedupStore(db, 7);
             FeishuAccessGuard guard = new FeishuAccessGuard(Set.of("ou_owner"));
             FeishuBotListener listener = new FeishuBotListener(
-                    new AppCredentials("cli_test_id", "test_secret"),
+                    new AppCredentials("cli_test_id", "test_secret", "ou_owner", "oc_1"),
                     sender, replyService, eventStore, dedup, guard, false);
             try {
+                listener.handleMessage(buildEvent("om_wrong_chat", "oc_2", "ou_owner", "hi"));
+                var group = buildEvent("om_group", "oc_1", "ou_owner", "hi");
+                group.getEvent().getMessage().setChatType("group");
+                listener.handleMessage(group);
                 listener.handleMessage(buildEvent("om_1", "oc_1", "ou_stranger", "hi"));
                 assertThat(modelCalls.get()).isZero();
                 assertThat(delivered).isEmpty();

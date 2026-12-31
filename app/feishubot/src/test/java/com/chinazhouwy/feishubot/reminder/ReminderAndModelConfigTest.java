@@ -235,6 +235,13 @@ class ReminderAndModelConfigTest {
                     return rs.next() ? rs.getString(1) : "";
                 }
             });
+            assertThat(sent.getFirst()).contains("暂停红利低波").contains("暂停国电南瑞");
+            svc.handleCardAction("ou_owner", "oc_bound_chat", cardMsgId, "ev-item",
+                    Map.of("scope", "512890", "control", "暂停提醒", "day", "2026-12-31"), Map.of());
+            assertThat(svc.isItemSuppressed("oc_bound_chat", t0900.toLocalDate(), "512890")).isTrue();
+            assertThat(svc.isItemSuppressed("oc_bound_chat", t0900.toLocalDate(), "600406")).isFalse();
+            svc.handleCardAction("ou_owner", "oc_bound_chat", cardMsgId, "ev-resume",
+                    Map.of("scope", "512890", "control", "继续提醒", "day", "2026-12-31"), Map.of());
             var paused = svc.handleCardAction("ou_owner", "oc_bound_chat", cardMsgId, "ev3",
                     Map.of("control", "暂停提醒", "day", "2026-12-31"), Map.of());
             assertThat(paused.toastType()).isEqualTo("info");
@@ -286,6 +293,8 @@ class ReminderAndModelConfigTest {
 
             // 部分成交：计划 5000 元，首次成交 2000 元 -> 剩余 3000 元，仍保持提醒！
             String p1 = svc.handleTextControl("p1", "oc_bound_chat", "512890 部分成交 2000元 计划5000元");
+            assertThat(svc.handleTextControl("p1", "oc_bound_chat", "512890 部分成交 2000元 计划5000元"))
+                    .contains("已处理过");
             assertThat(p1).contains("剩余=3000元").contains("保持后续提醒");
             assertThat(svc.isItemSuppressed("oc_bound_chat", base.toLocalDate(), "512890")).isFalse();
             assertThat(svc.tick(base)).isTrue();
