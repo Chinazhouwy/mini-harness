@@ -265,7 +265,45 @@ public final class SqliteDatabase implements AutoCloseable {
                 completed_at INTEGER NOT NULL
             )
             """,
-            "CREATE INDEX IF NOT EXISTS idx_memory_queue_chat ON memory_evolution_queue (bot_id, chat_id, completed_at)"
+            "CREATE INDEX IF NOT EXISTS idx_memory_queue_chat ON memory_evolution_queue (bot_id, chat_id, completed_at)",
+            """
+            CREATE TABLE IF NOT EXISTS reminder_deliveries (
+                day_slot   TEXT PRIMARY KEY,
+                label      TEXT NOT NULL,
+                message_id TEXT NOT NULL,
+                chat_id    TEXT NOT NULL,
+                day        TEXT NOT NULL,
+                kind       TEXT NOT NULL,
+                sent_at    INTEGER NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_reminder_deliveries_msg ON reminder_deliveries (message_id, chat_id, day)",
+            """
+            CREATE TABLE IF NOT EXISTS reminder_controls (
+                event_key  TEXT PRIMARY KEY,
+                chat_id    TEXT NOT NULL,
+                day        TEXT NOT NULL,
+                mode       TEXT NOT NULL,
+                label      TEXT NOT NULL,
+                detail     TEXT,
+                created_at INTEGER NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_reminder_controls_day ON reminder_controls (chat_id, day, created_at)",
+            """
+            CREATE TABLE IF NOT EXISTS reminder_snapshots (
+                day_chat      TEXT PRIMARY KEY,
+                snapshot_json TEXT NOT NULL,
+                updated_at    INTEGER NOT NULL
+            )
+            """,
+            """
+            CREATE TABLE IF NOT EXISTS reminder_triggers (
+                trigger_key   TEXT PRIMARY KEY,
+                category      TEXT NOT NULL,
+                first_seen_at INTEGER NOT NULL
+            )
+            """
         };
         try (Statement st = conn.createStatement()) {
             for (String ddl : statements) {

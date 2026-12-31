@@ -68,7 +68,7 @@ public class AiReplyService implements AutoCloseable {
     public RuntimeContext newContext(String chatId, String messageId) {
         Bot bot = botRegistry.defaultBot();
         RuntimeContext ctx = eventStore.newContext(bot.id() + ":" + chatId, messageId);
-        ctx.put(ChatTarget.class, new ChatTarget(bot.id(), chatId));
+        ctx.put(ChatTarget.class, new ChatTarget(bot.id(), chatId, messageId));
         return ctx;
     }
 

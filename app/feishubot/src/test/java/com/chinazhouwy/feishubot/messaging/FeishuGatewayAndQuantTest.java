@@ -196,6 +196,26 @@ class FeishuGatewayAndQuantTest {
     }
 
     @Test
+    void quantBacktestUsesDistinctRunIdPerMessageToPreventStaleCacheReuse() {
+        CopyOnWriteArrayList<String> ids = new CopyOnWriteArrayList<>();
+        QuantResearchTool tool = new QuantResearchTool((id, idea) -> {
+            ids.add(id);
+            return new QuantResearchTool.BacktestOutcome.Success(id, "512890", "grid", "2021~2026", "+40%", "-10%", "10元", "+35%", "ok");
+        });
+        io.agentscope.core.agent.RuntimeContext ctx1 = io.agentscope.core.agent.RuntimeContext.builder().sessionId("s1").build();
+        ctx1.put(com.chinazhouwy.feishubot.bot.ChatTarget.class, new com.chinazhouwy.feishubot.bot.ChatTarget("main", "oc_1", "om_msg_1"));
+        io.agentscope.core.agent.RuntimeContext ctx2 = io.agentscope.core.agent.RuntimeContext.builder().sessionId("s1").build();
+        ctx2.put(com.chinazhouwy.feishubot.bot.ChatTarget.class, new com.chinazhouwy.feishubot.bot.ChatTarget("main", "oc_1", "om_msg_2"));
+
+        tool.backtest(ctx1, "回测红利低波512890近五年网格");
+        tool.backtest(ctx1, "回测红利低波512890近五年网格"); // 同消息重投 -> 幂等 ID
+        tool.backtest(ctx2, "回测红利低波512890近五年网格"); // 新消息重跑 -> 必须不同 runId
+        assertThat(ids).hasSize(3);
+        assertThat(ids.get(0)).isEqualTo(ids.get(1));
+        assertThat(ids.get(2)).isNotEqualTo(ids.get(0));
+    }
+
+    @Test
     void feishuCodecExtractsPostRichTextBothFlatAndLocalized() {
         String flatPost = "{\"title\":\"\",\"content\":[[{\"tag\":\"text\",\"text\":\"目前有哪些策略在运行\"}]]}";
         assertThat(FeishuMessageCodec.extractMessageText("post", flatPost)).isEqualTo("目前有哪些策略在运行");

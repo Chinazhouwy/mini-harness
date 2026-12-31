@@ -1,0 +1,24 @@
+[Unit]
+Description=MiniHarness Read-Only Server & Market Data Inspector (per-request ephemeral)
+
+[Service]
+DynamicUser=yes
+Environment=QUANT_DATA_DIR=/data/quant-history15 OPENBLAS_NUM_THREADS=1
+BindReadOnlyPaths=/var/lib/quant-history15:/data/quant-history15
+InaccessiblePaths=-/etc/quantlab -/etc/miniharness-assistant -/etc/credstore.encrypted -/var/lib/miniharness-feishubot -/opt/quantlab/feishu
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=192M
+CPUQuota=60%
+TasksMax=16
+RuntimeMaxSec=15
+ExecStart=/opt/quantlab/research-v1/.venv/bin/python -I -B /opt/miniharness-feishubot/scripts/quant_inspect.py

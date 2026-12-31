@@ -1,12 +1,14 @@
 package com.chinazhouwy.feishubot.schedule;
 
 import com.chinazhouwy.feishubot.bot.ChatTarget;
+import com.chinazhouwy.feishubot.reminder.MarketObservationService;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Component;
 
 import java.util.UUID;
@@ -22,9 +24,16 @@ public final class ScheduleTaskTool {
     private static final Logger log = LoggerFactory.getLogger(ScheduleTaskTool.class);
 
     private final BotTaskScheduler scheduler;
+    private final MarketObservationService observationService;
 
     public ScheduleTaskTool(BotTaskScheduler scheduler) {
+        this(scheduler, null);
+    }
+
+    @Autowired
+    public ScheduleTaskTool(BotTaskScheduler scheduler, MarketObservationService observationService) {
         this.scheduler = scheduler;
+        this.observationService = observationService;
     }
 
     @Tool(name = "schedule_task", description = "当用户明确要求定期执行一项任务时，创建定时任务并返回任务 ID。"
@@ -104,12 +113,18 @@ public final class ScheduleTaskTool {
         var activeTasks = scheduler.list().stream()
                 .filter(task -> task.botId().equals(target.botId()) && task.chatId().equals(target.chatId()))
                 .toList();
+        StringBuilder out = new StringBuilder();
+        if (observationService != null) {
+            out.append(observationService.statusSummary(target.chatId())).append("\n\n");
+        }
         if (activeTasks.isEmpty()) {
-            return ToolResultBlock.success("当前聊天没有正在启用的定时任务。");
+            out.append("自定义 Cron 定时任务：当前聊天暂无自定义任务。");
+            return ToolResultBlock.success(out.toString());
         }
         String summary = activeTasks.stream()
                 .map(t -> "- " + t.taskId() + "｜cron=`" + t.cron() + "`（" + t.zoneId() + "）｜" + t.instruction())
                 .collect(Collectors.joining("\n"));
-        return ToolResultBlock.success("当前聊天已启用 " + activeTasks.size() + " 个定时任务：\n" + summary);
+        out.append("自定义 Cron 定时任务（共 ").append(activeTasks.size()).append(" 个）：\n").append(summary);
+        return ToolResultBlock.success(out.toString());
     }
 }

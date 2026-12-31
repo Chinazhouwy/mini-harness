@@ -1,5 +1,13 @@
 # 进度与验收记录
 
+## 方案 C · 2026-12-31（服务器只读感知 + 离线隔离 Python 沙箱代码与 25/25 离线验收完成，待云端部署）
+
+- **新增能力**：
+  - 云端权限分离套接字模板与脚本：`deploy/quant-inspect.socket` / `deploy/quant-inspect@.service` / `deploy/scripts/quant_inspect.py`（确定性只读宿主机状态与 `/data/quant-history15` Parquet 元数据目录）；`deploy/quant-sandbox.socket` / `deploy/quant-sandbox@.service` / `deploy/scripts/quant_sandbox.py`（`DynamicUser=yes` + `PrivateNetwork=yes` + 只读数据挂载 + 零密钥 + `512M` 内存与超时限制的临时 Python 3.11 沙箱）。
+  - Java 21 工具层：`UnixJsonClient` + `ServerSandboxTools`（`server_status`、`quant_data_catalog`、`quant_python_sandbox`），仅挂载于 `AgentFactory` 的 `CHAT` 入口；同步更新 `bots/main/AGENTS.md` 与 `deploy/deploy-tenchcloud.sh`。
+- **离线验证**：`python3 -m py_compile` 语法检查通过；`mvn -o clean verify` **25/25 通过**（含真实 Unix Domain Socket 往返、超时钳制、`CHAT`/`SCHEDULED` 工具可见性隔离）。
+- **待验证**：在 `tenchCloud` 执行 `bash deploy/deploy-tenchcloud.sh tenchCloud` 完成上云，并实测云端套接字隔离与真数据回测。
+
 ## R-001 & 架构性能优化 · 2026-12-30（21:50 完成重构、离线 19/19 与腾讯云 2C4G 切流）
 
 - **架构与代码落地**（详录见 [HARNESS_REFACTOR_PLAYBOOK.md](HARNESS_REFACTOR_PLAYBOOK.md)）：

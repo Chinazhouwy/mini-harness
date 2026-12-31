@@ -29,20 +29,40 @@ public final class FeishuSender {
     private static final Pattern BOLD_WITH_PADDING = Pattern.compile("\\*\\*\\s*([^\\n*]+?)\\s*\\*\\*");
 
     private final Delivery delivery;
+    private final RawDelivery rawDelivery;
 
     public FeishuSender(Client client) {
         Objects.requireNonNull(client, "client 不能为空");
         this.delivery = (chatId, text) -> sendViaClient(client, chatId, text);
+        this.rawDelivery = (chatId, msgType, content, uuid) -> sendRawViaClient(client, chatId, msgType, content, uuid);
     }
 
     /** 离线测试可直接注入记录器，无需 mock 飞书 SDK 或发真实网络请求。 */
     public FeishuSender(Delivery delivery) {
         this.delivery = Objects.requireNonNull(delivery, "delivery 不能为空");
+        this.rawDelivery = (chatId, msgType, content, uuid) -> {
+            delivery.send(chatId, content);
+            return "test-msg-" + (uuid == null ? UUID.randomUUID() : uuid);
+        };
     }
 
     public void sendText(String chatId, String text) throws Exception {
         String safeText = text == null || text.isBlank() ? "（空消息）" : text;
         delivery.send(chatId, safeText);
+    }
+
+    /** 发送原始交互卡片 JSON 并返回飞书 message_id（用于卡片回调溯源登记）。 */
+    public String sendRawCard(String chatId, String cardJson, String idempotencyUuid) throws Exception {
+        return rawDelivery.send(chatId, MsgTypeEnum.MSG_TYPE_INTERACTIVE, cardJson, idempotencyUuid);
+    }
+
+    /** 发送纯文本消息并返回飞书 message_id（用于尾盘简短提醒等无需卡片的场景）。 */
+    public String sendPlainText(String chatId, String text, String idempotencyUuid) throws Exception {
+        String safeText = text == null || text.isBlank() ? "（空消息）" : text;
+        String content = MessageText.newBuilder()
+                .text(FeishuMessageCodec.escapeJsonString(safeText))
+                .build();
+        return rawDelivery.send(chatId, MsgTypeEnum.MSG_TYPE_TEXT, content, idempotencyUuid);
     }
 
     /** 将模型回复规范化为飞书 Card JSON 2.0，去除多余机器人前缀并修正模型常见加粗空格瑕疵。 */
@@ -99,7 +119,25 @@ public final class FeishuSender {
         }
     }
 
+    private static String sendRawViaClient(Client client, String chatId, MsgTypeEnum type,
+                                           String content, String idempotencyUuid) throws Exception {
+        CreateMessageResp resp = createMessage(client, chatId, type, content, idempotencyUuid);
+        if (resp == null || !resp.success()) {
+            String code = resp == null ? "null" : String.valueOf(resp.getCode());
+            String msg = resp == null ? "null response" : resp.getMsg();
+            String requestId = resp == null ? "" : resp.getRequestId();
+            throw new IllegalStateException("飞书发送消息失败 code=" + code + ", msg=" + msg + ", requestId=" + requestId);
+        }
+        return resp.getData() == null ? "" : resp.getData().getMessageId();
+    }
+
     private static CreateMessageResp createMessage(Client client, String chatId, MsgTypeEnum type, String content)
+            throws Exception {
+        return createMessage(client, chatId, type, content, null);
+    }
+
+    private static CreateMessageResp createMessage(Client client, String chatId, MsgTypeEnum type,
+                                                   String content, String idempotencyUuid)
             throws Exception {
         CreateMessageReq req = CreateMessageReq.newBuilder()
                 .receiveIdType(ReceiveIdTypeEnum.CHAT_ID.getValue())
@@ -107,7 +145,8 @@ public final class FeishuSender {
                         .receiveId(chatId)
                         .msgType(type.getValue())
                         .content(content)
-                        .uuid(UUID.randomUUID().toString())
+                        .uuid(idempotencyUuid == null || idempotencyUuid.isBlank()
+                                ? UUID.randomUUID().toString() : idempotencyUuid)
                         .build())
                 .build();
         return client.im().v1().message().create(req);
@@ -116,5 +155,10 @@ public final class FeishuSender {
     @FunctionalInterface
     public interface Delivery {
         void send(String chatId, String text) throws Exception;
+    }
+
+    @FunctionalInterface
+    private interface RawDelivery {
+        String send(String chatId, MsgTypeEnum type, String content, String idempotencyUuid) throws Exception;
     }
 }

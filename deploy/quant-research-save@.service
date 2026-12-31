@@ -1,0 +1,26 @@
+[Unit]
+Description=MiniHarness Trusted Research Scorer, Validator & Immutable Writer (writes to /var/lib/quant-research-ideas)
+
+[Service]
+DynamicUser=yes
+User=quant-research-ideas
+StateDirectory=quant-research-ideas
+StateDirectoryMode=0700
+Environment=QUANT_DATA_DIR=/data/quant-history15 OPENBLAS_NUM_THREADS=1
+BindReadOnlyPaths=/var/lib/quant-history15:/data/quant-history15
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictAddressFamilies=AF_UNIX
+MemoryMax=256M
+CPUQuota=80%
+TasksMax=16
+RuntimeMaxSec=25
+ExecStart=/opt/quantlab/research-v1/.venv/bin/python -I -B /opt/miniharness-feishubot/scripts/quant_research_save.py

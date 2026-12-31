@@ -10,6 +10,7 @@ import com.chinazhouwy.feishubot.schedule.ScheduleTaskTool;
 import com.chinazhouwy.feishubot.tool.DeepSeekWebTools;
 import com.chinazhouwy.feishubot.tool.FeishuTools;
 import com.chinazhouwy.feishubot.tool.QuantResearchTool;
+import com.chinazhouwy.feishubot.tool.ServerSandboxTools;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.AssistantMessage;
 import io.agentscope.core.message.Msg;
@@ -142,9 +143,10 @@ class AgentLifecycleAcceptanceTest {
         ScheduleTaskTool scheduleTool = new ScheduleTaskTool(scheduler);
         QuantResearchTool quantTool = new QuantResearchTool((id, idea) ->
                 new QuantResearchTool.BacktestOutcome.Success(id, "512890", "trend", "2023~2026", "+28%", "-8%", "12元", "+20%", "ok"));
+        ServerSandboxTools sandboxTools = new ServerSandboxTools("", "");
         FeishuTools feishuTools = new FeishuTools(tempDir.resolve("home-" + UUID.randomUUID()));
         AgentFactory factory = new AgentFactory(model, stateStore, feishuTools, new DeepSeekWebTools(""),
-                scheduleTool, quantTool, eventStore, workspace);
+                scheduleTool, quantTool, sandboxTools, eventStore, workspace);
         SessionTurnCoordinator coordinator = new SessionTurnCoordinator(maxPending, timeout);
         CopyOnWriteArrayList<SentMessage> sent = new CopyOnWriteArrayList<>();
         FeishuSender sender = new FeishuSender((chatId, text) -> sent.add(new SentMessage(chatId, text)));
@@ -311,14 +313,20 @@ class AgentLifecycleAcceptanceTest {
             assertThat(tasks).hasSize(1);
             SchedTask task = tasks.getFirst();
 
-            // 聊天入口应暴露 schedule_task / stop_task / quant_backtest。
-            assertThat(model.calls.get(0).toolNames()).contains("schedule_task", "stop_task", "list_tasks", "quant_backtest", "quant_strategies");
+            // 聊天入口应暴露 schedule_task / stop_task / quant_backtest / 服务器感知、离线沙箱与受信任落库工具。
+            assertThat(model.calls.get(0).toolNames()).contains(
+                    "schedule_task", "stop_task", "list_tasks",
+                    "quant_backtest", "quant_strategies",
+                    "server_status", "quant_data_catalog", "quant_python_sandbox", "quant_save_research");
 
             // 触发定时执行。
             env.replyService().runScheduled(task);
             RecordedCall scheduledCall = model.calls.getLast();
-            // 定时入口禁止暴露 schedule_task、stop_task 和 quant_backtest。
-            assertThat(scheduledCall.toolNames()).doesNotContain("schedule_task", "stop_task", "list_tasks", "quant_backtest", "quant_strategies");
+            // 定时入口禁止暴露 schedule_task、stop_task、quant_backtest 与服务器/沙箱/落库工具。
+            assertThat(scheduledCall.toolNames()).doesNotContain(
+                    "schedule_task", "stop_task", "list_tasks",
+                    "quant_backtest", "quant_strategies",
+                    "server_status", "quant_data_catalog", "quant_python_sandbox", "quant_save_research");
             assertThat(scheduledCall.systemText()).contains("OWNER_PREF");
             // 定时执行历史按任务隔离，且结果准确投递回 chat_owner。
             assertThat(env.stateStore().exists("feishu-user", "main:task:" + task.taskId())).isTrue();

@@ -1,0 +1,13 @@
+[Unit]
+Description=MiniHarness Air-Gapped Python Quant Sandbox Socket
+
+[Socket]
+ListenStream=/run/quant-sandbox.sock
+SocketUser=quant-feishu
+SocketMode=0600
+Accept=yes
+MaxConnections=1
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

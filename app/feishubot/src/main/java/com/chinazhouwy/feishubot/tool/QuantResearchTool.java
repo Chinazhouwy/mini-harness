@@ -1,8 +1,10 @@
 package com.chinazhouwy.feishubot.tool;
 
+import com.chinazhouwy.feishubot.bot.ChatTarget;
 import com.chinazhouwy.feishubot.config.ModelConfig;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
@@ -28,8 +30,10 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.time.Duration;
 import java.util.HexFormat;
+import java.util.LinkedHashMap;
 import java.util.Locale;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -85,10 +89,21 @@ public final class QuantResearchTool {
 
     @Tool(name = "quant_backtest", readOnly = true,
             description = "对公开 ETF（红利低波512890、上证红利510880、沪深300ETF510300、黄金ETF518880）"
-                    + "执行确定性历史回测（hold/trend/cross/grid），返回参数、回测区间、成本、风险与同本金持有对比。仅研究回测，不涉及真实账户或交易。")
+                    + "执行确定性历史回测（hold/trend/cross/grid），返回实验编号、是否新鲜执行、数据截止日、参数、回测区间、成本、风险与同本金持有对比。仅研究回测，不涉及真实账户或交易。")
     public ToolResultBlock backtest(
+            RuntimeContext context,
             @ToolParam(name = "idea", description = "公开市场 ETF 策略假设，不超过 400 字，例如：用红利低波512890做60日均线趋势策略，60%底仓，近3年，1万元")
                     String idea) {
+        String requestId = resolveRequestId(context);
+        return backtestInternal(idea, requestId);
+    }
+
+    /** 兼容无上下文直接调用（单元测试用）；每次生成独立 requestId，绝不静默复用旧回测结果。 */
+    public ToolResultBlock backtest(String idea) {
+        return backtestInternal(idea, "direct-" + UUID.randomUUID());
+    }
+
+    private ToolResultBlock backtestInternal(String idea, String requestId) {
         if (idea == null || idea.isBlank()) {
             return ToolResultBlock.error("请提供明确的 ETF 策略假设。");
         }
@@ -96,18 +111,29 @@ public final class QuantResearchTool {
         if (normalized.length() > MAX_IDEA_CHARS) {
             return ToolResultBlock.error("策略假设过长（最多 " + MAX_IDEA_CHARS + " 字），请精简后重试。");
         }
-        String id = stableId(normalized);
+        // 使用 requestId + 策略原文生成本次实验 ID：同一飞书消息重投保持幂等，新消息/重跑必定生成新实验，绝不静默返回旧月结果。
+        String runId = runIdFor(requestId, normalized);
         try {
-            BacktestOutcome outcome = executor.execute(id, normalized);
+            BacktestOutcome outcome = executor.execute(runId, normalized);
             return switch (outcome) {
                 case BacktestOutcome.Success s -> ToolResultBlock.success(formatSuccess(s));
                 case BacktestOutcome.Unsupported u -> ToolResultBlock.error("当前策略假设暂不支持：" + u.reason());
                 case BacktestOutcome.Failed f -> ToolResultBlock.error("回测执行失败（未伪造结果）：" + f.error());
             };
         } catch (Exception e) {
-            log.warn("quant_backtest 执行异常 id={} err={}", id, e.getMessage());
+            log.warn("quant_backtest 执行异常 runId={} err={}", runId, e.getMessage());
             return ToolResultBlock.error("回测执行失败：" + e.getMessage());
         }
+    }
+
+    private static String resolveRequestId(RuntimeContext context) {
+        if (context != null) {
+            ChatTarget target = context.get(ChatTarget.class);
+            if (target != null && target.messageId() != null && !target.messageId().isBlank()) {
+                return target.messageId();
+            }
+        }
+        return "adhoc-" + UUID.randomUUID();
     }
 
     static String formatResearchCatalog(String rawJson) throws IOException {
@@ -177,9 +203,15 @@ public final class QuantResearchTool {
                 s.buyHoldReturn(), s.note());
     }
 
-    static String stableId(String idea) {
+    static String runIdFor(String requestId, String idea) {
+        String key = (requestId == null || requestId.isBlank() ? UUID.randomUUID().toString() : requestId.strip())
+                + "|" + idea;
+        return stableId(key);
+    }
+
+    static String stableId(String input) {
         try {
-            byte[] digest = MessageDigest.getInstance("SHA-256").digest(idea.getBytes(StandardCharsets.UTF_8));
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(input.getBytes(StandardCharsets.UTF_8));
             return HexFormat.of().formatHex(digest, 0, 12);
         } catch (Exception e) {
             throw new IllegalStateException("SHA-256 不可用", e);
@@ -210,9 +242,20 @@ public final class QuantResearchTool {
             String cost = formatMoney(st.path("costs"));
             String buyHold = formatPct(hd.path("gain")) + "（期末 " + formatMoney(hd.path("final")) + "，最大回撤 " + formatPct(hd.path("drawdown")) + "）";
             String logic = data.path("logic").asText("");
-            String note = (logic.isBlank() ? "" : logic + " ") + "结果已落盘，可在策略管理面板查看完整详情（仅历史模拟，不构成投资建议）。";
+            boolean freshExec = data.path("executed_fresh").asBoolean(true);
+            boolean cacheReused = data.path("cache_reused").asBoolean(false);
+            String dataEnd = data.path("data_end").asText(data.path("end").asText("-"));
+            boolean dataStale = data.path("data_stale").asBoolean(false);
+            String meta = String.format(Locale.ROOT,
+                    "执行方式=%s｜缓存复用=%s｜数据截止=%s%s。",
+                    freshExec ? "本次重新计算" : "命中同请求缓存",
+                    cacheReused ? "是" : "否",
+                    dataEnd,
+                    dataStale ? "（注意：行情已滞后）" : "");
+            String note = meta + (logic.isBlank() ? "" : logic + " ")
+                    + "结果已落盘，可在策略管理面板查看完整详情（仅历史模拟，不构成投资建议）。";
             return new BacktestOutcome.Success(
-                    data.path("id").asText(id), title, kind, range,
+                    data.path("run_id").asText(data.path("id").asText(id)), title, kind, range,
                     strategyRet, drawdown, cost, buyHold, note.strip());
         }
         String text = root.path("reply").asText("");
@@ -293,7 +336,12 @@ public final class QuantResearchTool {
             return new BacktestOutcome.Failed("回测 Unix 套接字不存在: " + socketPath);
         }
         UnixDomainSocketAddress address = UnixDomainSocketAddress.of(socketPath);
-        String reqJson = JSON.writeValueAsString(Map.of("id", id, "idea", idea)) + "\n";
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("id", id);
+        req.put("request_id", id);
+        req.put("idea", idea);
+        req.put("force_refresh", true);
+        String reqJson = JSON.writeValueAsString(req) + "\n";
         try (SocketChannel channel = SocketChannel.open(StandardProtocolFamily.UNIX)) {
             channel.connect(address);
             ByteBuffer out = ByteBuffer.wrap(reqJson.getBytes(StandardCharsets.UTF_8));

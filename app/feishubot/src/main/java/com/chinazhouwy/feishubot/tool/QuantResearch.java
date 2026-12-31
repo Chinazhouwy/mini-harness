@@ -32,6 +32,9 @@ public final class QuantResearch {
         """;
 
     public static JsonNode interpret(String idea, ModelConfig cfg) throws IOException, InterruptedException {
+        if (cfg == null || !cfg.isOpenCodeGo()) {
+            throw new IllegalStateException("QuantResearch 仅允许使用经确认的 OpenCode Go 模型配置");
+        }
         var payload = Map.of("model", cfg.model(), "stream", false, "temperature", 0,
                 "max_tokens", 1200, "messages", List.of(Map.of("role","system","content",RULES),
                         Map.of("role","user","content",idea)));
@@ -42,7 +45,10 @@ public final class QuantResearch {
                 .header("User-Agent","opencode/1.0")
                 .header("x-opencode-session","ses_miniharness_quant_research")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(payload))).build();
-        var response = HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8)).build()
+        var response = HttpClient.newBuilder()
+                .connectTimeout(Duration.ofSeconds(8))
+                .followRedirects(HttpClient.Redirect.NEVER)
+                .build()
                 .send(request, HttpResponse.BodyHandlers.ofString());
         if (response.statusCode() != 200) throw new IOException("model HTTP " + response.statusCode());
         var answer = JSON.readTree(response.body());

@@ -3,7 +3,17 @@ package com.chinazhouwy.feishubot.messaging;
 import com.chinazhouwy.feishubot.bot.AiReplyService;
 import com.chinazhouwy.feishubot.monitor.AgentEventStore;
 import com.chinazhouwy.feishubot.monitor.LogSanitizer;
+import com.chinazhouwy.feishubot.reminder.MarketObservationService;
+import com.chinazhouwy.feishubot.reminder.ReminderControlPolicy;
 import com.lark.oapi.event.EventDispatcher;
+import com.lark.oapi.event.cardcallback.P2CardActionTriggerHandler;
+import com.lark.oapi.event.cardcallback.model.CallBackAction;
+import com.lark.oapi.event.cardcallback.model.CallBackContext;
+import com.lark.oapi.event.cardcallback.model.CallBackOperator;
+import com.lark.oapi.event.cardcallback.model.CallBackToast;
+import com.lark.oapi.event.cardcallback.model.P2CardActionTrigger;
+import com.lark.oapi.event.cardcallback.model.P2CardActionTriggerData;
+import com.lark.oapi.event.cardcallback.model.P2CardActionTriggerResponse;
 import com.lark.oapi.service.im.ImService;
 import com.lark.oapi.service.im.v1.model.EventMessage;
 import com.lark.oapi.service.im.v1.model.EventSender;
@@ -37,9 +47,20 @@ public class FeishuBotListener {
     private final AgentEventStore eventStore;
     private final FeishuMessageDedupStore dedupStore;
     private final FeishuAccessGuard accessGuard;
+    private final MarketObservationService observationService;
     private final boolean wsEnabled;
     private final ExecutorService workers;
     private final com.lark.oapi.ws.Client wsClient;
+
+    public FeishuBotListener(AppCredentials credentials,
+                             FeishuSender sender,
+                             AiReplyService aiReplyService,
+                             AgentEventStore eventStore,
+                             FeishuMessageDedupStore dedupStore,
+                             FeishuAccessGuard accessGuard,
+                             boolean wsEnabled) {
+        this(credentials, sender, aiReplyService, eventStore, dedupStore, accessGuard, null, wsEnabled);
+    }
 
     @Autowired
     public FeishuBotListener(AppCredentials credentials,
@@ -48,6 +69,7 @@ public class FeishuBotListener {
                              AgentEventStore eventStore,
                              FeishuMessageDedupStore dedupStore,
                              FeishuAccessGuard accessGuard,
+                             MarketObservationService observationService,
                              @Value("${feishu.ws.enabled:true}") boolean wsEnabled) {
         this.credentials = credentials;
         this.sender = sender;
@@ -55,6 +77,7 @@ public class FeishuBotListener {
         this.eventStore = eventStore;
         this.dedupStore = dedupStore;
         this.accessGuard = accessGuard;
+        this.observationService = observationService;
         this.wsEnabled = wsEnabled;
 
         ThreadFactory workerFactory = Thread.ofVirtual().name("feishu-ai-worker-", 0).factory();
@@ -71,6 +94,12 @@ public class FeishuBotListener {
                     @Override
                     public void handle(P2MessageReadV1 event) {
                         // 已读回执无需处理，静默消费避免 SDK 打印未注册处理器告警。
+                    }
+                })
+                .onP2CardActionTrigger(new P2CardActionTriggerHandler() {
+                    @Override
+                    public P2CardActionTriggerResponse handle(P2CardActionTrigger event) {
+                        return handleCardAction(event);
                     }
                 })
                 .build();
@@ -151,6 +180,14 @@ public class FeishuBotListener {
                 log.debug("消息脱敏预览 messageId={} preview={}", messageId, LogSanitizer.preview(text, 120));
             }
 
+            // 纯提醒控制/反馈词（如「暂停提醒」「继续提醒」「已成交」「部分成交」「没操作」）直接确定性落库，零模型调用。
+            if (observationService != null && ReminderControlPolicy.isDirectControlReply(text)) {
+                String confirmation = observationService.handleTextControl(messageId, chatId, text);
+                sender.sendText(chatId, confirmation);
+                log.info("已确定性处理提醒控制指令 messageId={} mode={}", messageId, ReminderControlPolicy.replyMode(text));
+                return;
+            }
+
             long start = System.nanoTime();
             var traceContext = aiReplyService.newContext(chatId, messageId);
             eventStore.appEvent(traceContext, "MESSAGE_RECEIVED", "START", "feishu", LogSanitizer.preview(text, 120));
@@ -166,5 +203,42 @@ public class FeishuBotListener {
         } catch (Exception e) {
             log.error("处理飞书消息失败: {}", LogSanitizer.redactSecrets(e.getMessage()), e);
         }
+    }
+
+    /** 处理飞书卡片按钮回调（card.action.trigger），返回 Toast 提示并将反馈持久化到 SQLite。 */
+    P2CardActionTriggerResponse handleCardAction(P2CardActionTrigger event) {
+        P2CardActionTriggerResponse response = new P2CardActionTriggerResponse();
+        CallBackToast toast = new CallBackToast();
+        if (observationService == null || event == null || event.getEvent() == null) {
+            toast.setType("warning");
+            toast.setContent("提醒交互服务未启用");
+            response.setToast(toast);
+            return response;
+        }
+        P2CardActionTriggerData data = event.getEvent();
+        CallBackOperator operator = data.getOperator();
+        CallBackContext context = data.getContext();
+        CallBackAction action = data.getAction();
+        String openId = operator == null ? null : operator.getOpenId();
+        String chatId = context == null ? null : context.getOpenChatId();
+        String messageId = context == null ? null : context.getOpenMessageId();
+        String eventId = event.getHeader() == null ? null : event.getHeader().getEventId();
+        if (!accessGuard.isAllowed(openId)) {
+            log.warn("拒绝未授权卡片回调 openId={} chatId={}", LogSanitizer.maskId(openId), LogSanitizer.maskId(chatId));
+            toast.setType("error");
+            toast.setContent("非本人私聊回调，已拒绝");
+            response.setToast(toast);
+            return response;
+        }
+        var result = observationService.handleCardAction(
+                openId, chatId, messageId, eventId,
+                action == null ? null : action.getValue(),
+                action == null ? null : action.getFormValue());
+        toast.setType(result.toastType());
+        toast.setContent(result.toastContent());
+        response.setToast(toast);
+        log.info("处理飞书卡片回调 eventId={} chatId={} toastType={}",
+                eventId, LogSanitizer.maskId(chatId), result.toastType());
+        return response;
     }
 }

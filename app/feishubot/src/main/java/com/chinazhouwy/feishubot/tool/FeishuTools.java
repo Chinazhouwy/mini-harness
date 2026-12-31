@@ -163,7 +163,7 @@ public class FeishuTools {
     private Toolkit subAgentToolkit(DeepSeekWebTools webTools) {
         Toolkit toolkit = new Toolkit();
         toolkit.registerTool(this);
-        if (webTools != null) {
+        if (webTools != null && webTools.isEnabled()) {
             toolkit.registerTool(webTools);
         }
         return toolkit;

@@ -142,3 +142,26 @@
    答：一次模型回复可能产生数百个 token delta 事件，逐条落盘会制造数十倍写放大，而监控排查只需完整的 `MODEL_CALL_DETAIL` / `TOOL_CALL_DETAIL` 与生命周期节点事件；将高频 delta 留在内存 SSE 总线、低频结构化事件经有界队列异步批量单事务刷盘，既保留实时流式观测又把写 I/O 压到极致。
 4. **`LocalSessionTurnGate` 已经对同 `sessionKey` 排队了，为什么 `SqliteAgentStateStore` 还要实现 `getVersioned` / `saveIfVersion` 乐观锁？**
    答：门控是单 JVM 内存态防护，无法覆盖意外多进程访问、后台迁移或未来水平扩展场景；存储层乐观锁（CAS 版本号 + `ConflictPolicy.APPEND_MERGE`）形成纵深防御，确保任何并发写入都不会静默丢失历史。
+
+---
+
+## 演进补充 · 2026-12-31（方案 C：服务器只读感知 + 离线隔离 Python 沙箱）
+
+### 为什么需要这一层？
+上线后真人实测发现两个边界：
+1. `FeishuTools` 将文件读写严格锁在 `.feishu-agent-workspace`，小飞看不到宿主机资源、服务状态和 `/var/lib/quant-history15` 本地仓库已有数据（如 `sh513100.parquet`、`sz159941.parquet`、`fund/513100.parquet` 等）；
+2. `quant_backtest` 面向策略面板固定了 4 只 ETF × 4 种模板，面对自定义双因子策略（例如回调 + QDII 溢价率）无法现场验证。
+
+### 权限分离设计（不给飞书主进程放权）
+- **只读探查套接字**（`deploy/quant-inspect.socket` + `deploy/quant-inspect@.service` + `deploy/scripts/quant_inspect.py`）：
+  - `SocketUser=quant-feishu`、`SocketMode=0600`、`DynamicUser=yes`、`PrivateNetwork=yes`、`BindReadOnlyPaths=/var/lib/quant-history15:/data/quant-history15`；
+  - 仅接受确定性 JSON 操作 `{"op":"status"}`（白名单服务 + CPU/RAM/Disk）与 `{"op":"catalog","query":"..."}`（`history15.json` 总览 + Parquet 元数据/列名/起止日期检索），**无任意代码执行、无密钥**。
+- **离线隔离 Python 沙箱套接字**（`deploy/quant-sandbox.socket` + `deploy/quant-sandbox@.service` + `deploy/scripts/quant_sandbox.py`）：
+  - 每次执行由 systemd 按需派生全新临时实例：`DynamicUser=yes`、`PrivateNetwork=yes`、`ProtectSystem=strict`、`ProtectHome=yes`、`PrivateTmp=yes`、`CapabilityBoundingSet=`、`SystemCallFilter`、`InaccessiblePaths` 屏蔽全部密钥目录与宿主机套接字、`MemoryMax=512M`、`CPUQuota=150%`、`TasksMax=32`、`RuntimeMaxSec=45`；
+  - 仅只读挂载 `/data/quant-history15`，预装 `/opt/quantlab/research-v1/.venv`（`numpy`/`pandas`/`pyarrow`/`duckdb`），Python 子进程再叠加 `-I -B`、`RLIMIT_CPU`、`RLIMIT_FSIZE=16MiB`、`RLIMIT_NOFILE=128`。
+- **Java 21 接入层**：
+  - `UnixJsonClient`（原生 `UnixDomainSocketAddress` + 1 MiB 响应体上限）与 `ServerSandboxTools`（`sealed interface SandboxOutcome` + 模式匹配 `switch`），新增 `server_status`、`quant_data_catalog`、`quant_python_sandbox` 三个只读工具，仅在 `AgentFactory` 的 `CHAT` 入口注册（`SCHEDULED` 入口结构级隐藏）。
+
+### 验证边界（诚实口径）
+- **已验证**：`python3 -m py_compile` 语法检查通过；`mvn -o clean verify` **25/25 通过**（含 `ServerSandboxToolsTest` 真实 Unix Domain Socket 往返、超时钳制、超长拦截以及 `AgentLifecycleAcceptanceTest` A4 入口工具可见性断言）。
+- **待云端部署验证**：在 `tenchCloud` 运行 `deploy/deploy-tenchcloud.sh tenchCloud` 启用 `quant-inspect.socket` / `quant-sandbox.socket` 后，实测只读挂载、无网隔离与 `513100`/`159941` 真数据回测脚本。

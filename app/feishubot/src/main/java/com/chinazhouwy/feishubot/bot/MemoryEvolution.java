@@ -144,9 +144,10 @@ public class MemoryEvolution {
                 .ofType(TextBlock.class).map(TextBlock::getText)
                 .collect(Collectors.joining()).block(Duration.ofMinutes(2));
 
+        String jsonPayload = stripCodeFence(answer);
         Map<String, String> changes = mapper.readerFor(new TypeReference<Map<String, String>>() {})
                 .with(DeserializationFeature.FAIL_ON_TRAILING_TOKENS)
-                .readValue(answer);
+                .readValue(jsonPayload);
         if (changes == null || changes.entrySet().stream().anyMatch(entry ->
                 !AgentWorkspace.FILES.contains(entry.getKey()) || entry.getValue() == null
                         || entry.getValue().isBlank() || entry.getValue().length() > MAX_FILE_LENGTH)) {
@@ -198,6 +199,22 @@ public class MemoryEvolution {
         } catch (IOException e) {
             log.warn("扫描旧记忆队列目录失败", e);
         }
+    }
+
+    private static String stripCodeFence(String raw) {
+        if (raw == null) return "";
+        String trimmed = raw.strip();
+        if (trimmed.startsWith("```")) {
+            int firstNewline = trimmed.indexOf('\n');
+            if (firstNewline > 0) {
+                trimmed = trimmed.substring(firstNewline + 1);
+            }
+            if (trimmed.endsWith("```")) {
+                trimmed = trimmed.substring(0, trimmed.length() - 3);
+            }
+            return trimmed.strip();
+        }
+        return trimmed;
     }
 
     private static String clip(String text) {

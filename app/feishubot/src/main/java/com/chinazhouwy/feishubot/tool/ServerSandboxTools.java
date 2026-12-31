@@ -1,0 +1,385 @@
+package com.chinazhouwy.feishubot.tool;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.tool.Tool;
+import io.agentscope.core.tool.ToolParam;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.stereotype.Component;
+
+import java.nio.file.Path;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * 服务器只读感知（宿主机资源/服务状态、本地行情数据目录）与离线隔离 Python 回测沙箱工具。
+ *
+ * <p>安全边界采用权限分离设计：
+ * <ul>
+ *   <li>{@code server_status} / {@code quant_data_catalog} 连接确定性只读套接字（无任意代码执行、无密钥）。</li>
+ *   <li>{@code quant_python_sandbox} 连接离线无网、只读数据挂载、零凭据、限内存/CPU/超时的临时 systemd 沙箱套接字。</li>
+ * </ul>
+ */
+@Component
+public final class ServerSandboxTools {
+    private static final Logger log = LoggerFactory.getLogger(ServerSandboxTools.class);
+    private static final int MAX_CODE_CHARS = 24_000;
+    private static final int MIN_TIMEOUT_SEC = 3;
+    private static final int MAX_TIMEOUT_SEC = 35;
+    private static final int DEFAULT_TIMEOUT_SEC = 25;
+
+    private final JsonTransport inspectTransport;
+    private final JsonTransport sandboxTransport;
+    private final JsonTransport researchSaveTransport;
+
+    @Autowired
+    public ServerSandboxTools(
+            @Value("${feishu.inspect.socket-path:}") String inspectSocketPath,
+            @Value("${feishu.sandbox.socket-path:}") String sandboxSocketPath,
+            @Value("${feishu.research-save.socket-path:}") String researchSaveSocketPath) {
+        this(socketTransport(inspectSocketPath), socketTransport(sandboxSocketPath), socketTransport(researchSaveSocketPath));
+    }
+
+    public ServerSandboxTools(String inspectSocketPath, String sandboxSocketPath) {
+        this(socketTransport(inspectSocketPath), socketTransport(sandboxSocketPath), null);
+    }
+
+    /** 离线单测可直接注入可控传输替身，不依赖宿主机 systemd。 */
+    public ServerSandboxTools(JsonTransport inspectTransport, JsonTransport sandboxTransport) {
+        this(inspectTransport, sandboxTransport, null);
+    }
+
+    public ServerSandboxTools(JsonTransport inspectTransport,
+                              JsonTransport sandboxTransport,
+                              JsonTransport researchSaveTransport) {
+        this.inspectTransport = inspectTransport;
+        this.sandboxTransport = sandboxTransport;
+        this.researchSaveTransport = researchSaveTransport;
+    }
+
+    @Tool(name = "server_status", readOnly = true,
+            description = "只读查询当前云服务器的实时运行状况：主机名、CPU 核数与负载、内存/Swap、磁盘可用空间，以及关键 systemd 服务与定时任务状态。用户询问服务器状态、资源占用或服务是否在线时调用。")
+    public ToolResultBlock serverStatus() {
+        if (inspectTransport == null) {
+            return ToolResultBlock.error("当前未配置服务器只读探查套接字（feishu.inspect.socket-path）。");
+        }
+        try {
+            JsonNode resp = inspectTransport.invoke(Map.of("op", "status"));
+            if (!resp.path("ok").asBoolean(false)) {
+                return ToolResultBlock.error("读取服务器状态失败：" + resp.path("error").asText("未知错误"));
+            }
+            return ToolResultBlock.success(formatServerStatus(resp));
+        } catch (Exception e) {
+            log.warn("server_status 调用失败: {}", e.getMessage());
+            return ToolResultBlock.error("读取服务器状态失败：" + e.getMessage());
+        }
+    }
+
+    @Tool(name = "quant_data_catalog", readOnly = true,
+            description = "只读查询服务器本地量化数据仓库（/data/quant-history15）的数据总览与文件明细：包括 etf/fund/stock/bj/sina_flows/extra 各数据集规模与日期范围；传入 query（如 '513100 159941' 或 'cpi'）可检索具体文件路径、Parquet 列名、行数及起止日期。写自定义回测代码前应先调用本工具核实真实文件与列名。")
+    public ToolResultBlock quantDataCatalog(
+            @ToolParam(name = "query", description = "可选检索关键字（支持空格或逗号分隔多个代码/目录名，如 '513100 159941'、'512890'、'cpi'）；留空则返回总体数据概览", required = false)
+                    String query) {
+        if (inspectTransport == null) {
+            return ToolResultBlock.error("当前未配置数据目录探查套接字（feishu.inspect.socket-path）。");
+        }
+        String normalized = query == null ? "" : query.strip();
+        if (normalized.length() > 64) {
+            normalized = normalized.substring(0, 64);
+        }
+        try {
+            JsonNode resp = inspectTransport.invoke(Map.of("op", "catalog", "query", normalized));
+            if (!resp.path("ok").asBoolean(false)) {
+                return ToolResultBlock.error("读取量化数据目录失败：" + resp.path("error").asText("未知错误"));
+            }
+            return ToolResultBlock.success(formatCatalog(resp));
+        } catch (Exception e) {
+            log.warn("quant_data_catalog 调用失败 query={} err={}", normalized, e.getMessage());
+            return ToolResultBlock.error("读取量化数据目录失败：" + e.getMessage());
+        }
+    }
+
+    @Tool(name = "quant_python_sandbox", readOnly = true,
+            description = "在隔离的离线无网 Python 3.11 沙箱中执行自定义量化研究与历史回测脚本。环境特点：只读挂载本地历史行情目录 /data/quant-history15（环境变量 QUANT_DATA_DIR，含 etf/*.parquet、etf/*.factors、fund/*.parquet、stock/*.parquet 等），预装 numpy/pandas/pyarrow/duckdb；完全断网、无任何密钥、内存上限 512MB、默认超时 25 秒（最大 35 秒）。仅用于历史数据模拟研究，请打印简洁清晰的结构化统计结果。")
+    public ToolResultBlock runPythonSandbox(
+            @ToolParam(name = "code", description = "要执行的 Python 3 脚本正文（最多 24000 字符），用 print 输出核心回测指标与校验摘要")
+                    String code,
+            @ToolParam(name = "timeout_sec", description = "可选超时秒数，范围 3~35，默认 25", required = false)
+                    Integer timeoutSec) {
+        if (sandboxTransport == null) {
+            return ToolResultBlock.error("当前未配置隔离 Python 沙箱套接字（feishu.sandbox.socket-path）。");
+        }
+        if (code == null || code.isBlank()) {
+            return ToolResultBlock.error("请提供非空的 Python 研究脚本。");
+        }
+        if (code.length() > MAX_CODE_CHARS) {
+            return ToolResultBlock.error("Python 脚本过长（最多 " + MAX_CODE_CHARS + " 字符）。");
+        }
+        int effectiveTimeout = timeoutSec == null
+                ? DEFAULT_TIMEOUT_SEC
+                : Math.max(MIN_TIMEOUT_SEC, Math.min(MAX_TIMEOUT_SEC, timeoutSec));
+        try {
+            Map<String, Object> req = new LinkedHashMap<>();
+            req.put("code", code);
+            req.put("timeout_sec", effectiveTimeout);
+            JsonNode resp = sandboxTransport.invoke(req);
+            SandboxOutcome outcome = parseSandboxOutcome(resp);
+            return switch (outcome) {
+                case SandboxOutcome.Completed c -> ToolResultBlock.success(formatSandboxCompleted(c));
+                case SandboxOutcome.TimedOut t -> ToolResultBlock.error(formatSandboxTimedOut(t));
+                case SandboxOutcome.Failed f -> ToolResultBlock.error(formatSandboxFailed(f));
+            };
+        } catch (Exception e) {
+            log.warn("quant_python_sandbox 调用失败: {}", e.getMessage());
+            return ToolResultBlock.error("隔离沙箱调用失败：" + e.getMessage());
+        }
+    }
+
+    @Tool(name = "quant_save_research",
+            description = "将策略研究结果提交至受信任校验与独立计分服务并写入 my-quant 原有「策略管理」页面（沙箱本身无写权限）。"
+                    + "支持两类 result_kind："
+                    + "(1) scored_backtest（正式计分回测，默认）：必须传 symbol、trade_events（成交事件序列，含 date/action/signal_date/price_type/amount或target_weight）、rules、params、code、cost_config，由受信任服务读取原始行情独立重算全部收益/回撤/成本/资金曲线与基准，绝不采信模型自报数字；"
+                    + "(2) exploratory（探索性研究）：显式标记 scorable=false 不进正式排名，仍强制校验数学一致性与日期合法性。"
+                    + "每次不同参数/代码/重跑均生成独立不可变 run_id，严禁覆盖历史实验，严禁设为正式交易提醒。")
+    public ToolResultBlock saveResearchRecord(
+            @ToolParam(name = "record_json", description = "符合策略管理 Schema 的完整脱敏 JSON 字符串（不含任何密钥或个人真实账户明细）")
+                    String recordJson) {
+        if (researchSaveTransport == null) {
+            return ToolResultBlock.error("当前未配置受信任策略落库套接字（feishu.research-save.socket-path）。");
+        }
+        if (recordJson == null || recordJson.isBlank()) {
+            return ToolResultBlock.error("record_json 不能为空。");
+        }
+        if (recordJson.length() > 480_000) {
+            return ToolResultBlock.error("record_json 过大（超过 480 KB）。");
+        }
+        try {
+            JsonNode parsed = UnixJsonClient.JSON.readTree(recordJson);
+            if (parsed == null || !parsed.isObject()) {
+                return ToolResultBlock.error("record_json 必须是 JSON 对象。");
+            }
+            @SuppressWarnings("unchecked")
+            Map<String, Object> payload = UnixJsonClient.JSON.convertValue(parsed, Map.class);
+            JsonNode resp = researchSaveTransport.invoke(payload);
+            if (!resp.path("ok").asBoolean(false)) {
+                return ToolResultBlock.error("策略研究结果校验/计分/落库失败：" + resp.path("error").asText("未知错误"));
+            }
+            JsonNode st = resp.path("strategy");
+            JsonNode hd = resp.path("hold");
+            String metricsSummary = st.isObject() && hd.isObject()
+                    ? String.format(Locale.ROOT,
+                            "\n可信计分结果：策略期末 %.2f 元（累计 %+.2f%%，年化 %+.2f%%，最大回撤 %.2f%%，成交 %d 笔，总费用 %.2f 元） vs 基准 %.2f 元（%+.2f%%，回撤 %.2f%%）",
+                            st.path("final").asDouble(), st.path("gain").asDouble(), st.path("cagr").asDouble(),
+                            st.path("drawdown").asDouble(), st.path("trades").asInt(), st.path("costs").asDouble(),
+                            hd.path("final").asDouble(), hd.path("gain").asDouble(), hd.path("drawdown").asDouble())
+                    : "";
+            return ToolResultBlock.success(String.format(Locale.ROOT,
+                    "已保存至 my-quant 原策略管理页面（#research）：runId=%s｜strategy=%s｜version=%s｜类型=%s（可计分=%s）｜校验器=%s｜数据截止=%s%s｜正式交易提醒授权=否%s",
+                    resp.path("run_id").asText(resp.path("id").asText("-")),
+                    resp.path("strategy_id").asText("-"),
+                    resp.path("strategy_version").asText(resp.path("version").asText("-")),
+                    resp.path("result_kind").asText("scored_backtest"),
+                    resp.path("scorable").asBoolean(false) ? "是" : "否",
+                    resp.path("verified_by").asText("-"),
+                    resp.path("data_end").asText("-"),
+                    resp.path("data_stale").asBoolean(false) ? "(数据滞后)" : "",
+                    metricsSummary));
+        } catch (Exception e) {
+            log.warn("quant_save_research 调用失败: {}", e.getMessage());
+            return ToolResultBlock.error("保存策略研究结果失败：" + e.getMessage());
+        }
+    }
+
+    static String formatServerStatus(JsonNode root) {
+        JsonNode host = root.path("host");
+        JsonNode mem = root.path("memory");
+        JsonNode disk = root.path("disk_root");
+        StringBuilder out = new StringBuilder();
+        out.append("### 服务器实时状态（").append(root.path("timestamp").asText("-")).append("）\n");
+        out.append("- **主机**：").append(host.path("hostname").asText("-"))
+                .append("（").append(host.path("os").asText("-"))
+                .append(" / ").append(host.path("arch").asText("-")).append("）\n");
+        JsonNode load = host.path("loadavg");
+        String loadStr = load.isArray() && load.size() >= 3
+                ? String.format(Locale.ROOT, "%.2f / %.2f / %.2f",
+                        load.get(0).asDouble(), load.get(1).asDouble(), load.get(2).asDouble())
+                : "-";
+        long uptimeSec = host.path("uptime_sec").asLong(-1);
+        String uptimeStr = uptimeSec >= 0
+                ? String.format(Locale.ROOT, "%d天 %d小时", uptimeSec / 86400, (uptimeSec % 86400) / 3600)
+                : "-";
+        out.append("- **CPU 与负载**：").append(host.path("cpu_cores").asInt(0))
+                .append(" 核｜Load(1/5/15m)=").append(loadStr)
+                .append("｜运行时间=").append(uptimeStr).append("\n");
+        out.append("- **内存 / Swap**：总计 ").append(mem.path("total_mib").asText("-"))
+                .append(" MiB｜可用 ").append(mem.path("available_mib").asText("-"))
+                .append(" MiB｜Swap 空闲 ").append(mem.path("swap_free_mib").asText("-"))
+                .append(" / ").append(mem.path("swap_total_mib").asText("-")).append(" MiB\n");
+        out.append("- **根磁盘**：总计 ").append(disk.path("total_gib").asText("-"))
+                .append(" GiB｜可用 ").append(disk.path("available_gib").asText("-"))
+                .append(" GiB（已用 ").append(disk.path("used_pct").asText("-")).append("%）\n");
+        out.append("- **行情数据挂载**：").append(root.path("data_dir_mounted").asBoolean(false) ? "已只读挂载" : "未挂载").append("\n");
+
+        JsonNode units = root.path("units");
+        if (units.isArray() && !units.isEmpty()) {
+            out.append("\n### 关键服务与定时任务状态\n");
+            for (JsonNode u : units) {
+                out.append("- `").append(u.path("unit").asText("-")).append("`：")
+                        .append(u.path("active").asText("-")).append("/")
+                        .append(u.path("sub").asText("-"));
+                if (u.hasNonNull("memory_mib")) {
+                    out.append("（内存 ").append(u.path("memory_mib").asText()).append(" MiB）");
+                }
+                if (u.hasNonNull("next_run") && !u.path("next_run").asText("").isBlank()) {
+                    out.append("｜下次触发 ").append(u.path("next_run").asText());
+                }
+                out.append("\n");
+            }
+        }
+        return out.toString().strip();
+    }
+
+    static String formatCatalog(JsonNode root) {
+        StringBuilder out = new StringBuilder();
+        out.append("### 本地量化数据仓库（只读路径：`").append(root.path("data_dir").asText("/data/quant-history15")).append("`）\n");
+        JsonNode summary = root.path("summary");
+        if (summary.hasNonNull("as_of")) {
+            out.append("- 盘点时间：").append(summary.path("as_of").asText()).append("\n");
+        }
+        JsonNode datasets = summary.path("datasets");
+        if (datasets.isArray() && !datasets.isEmpty()) {
+            out.append("\n#### 数据集概览\n");
+            for (JsonNode ds : datasets) {
+                out.append("- **").append(ds.path("kind").asText("-")).append("**：")
+                        .append(ds.path("saved").asText("-")).append("/").append(ds.path("expected").asText("-"))
+                        .append(" 文件｜区间 ").append(ds.path("start").asText("-"))
+                        .append(" ~ ").append(ds.path("end").asText("-")).append("\n");
+            }
+        }
+        JsonNode extra = root.path("extra_subdirs");
+        if (extra.isArray() && !extra.isEmpty()) {
+            StringBuilder names = new StringBuilder();
+            for (int i = 0; i < extra.size(); i++) {
+                if (i > 0) names.append(", ");
+                names.append(extra.get(i).asText());
+            }
+            out.append("- **extra 子目录**：").append(names).append("\n");
+        }
+
+        String query = root.path("query").asText("");
+        if (!query.isBlank()) {
+            JsonNode matches = root.path("matches");
+            out.append("\n#### 检索匹配（query=`").append(query).append("`，共 ")
+                    .append(root.path("match_count").asInt(0)).append(" 项）\n");
+            if (matches.isArray() && !matches.isEmpty()) {
+                for (JsonNode m : matches) {
+                    out.append("- `").append(m.path("rel_path").asText("-")).append("`");
+                    if (m.has("rows")) {
+                        out.append("｜行数=").append(m.path("rows").asLong());
+                    }
+                    if (m.has("date_start") || m.has("date_end")) {
+                        out.append("｜日期=").append(m.path("date_start").asText("-"))
+                                .append(" ~ ").append(m.path("date_end").asText("-"));
+                    }
+                    if (m.has("columns") && m.path("columns").isArray()) {
+                        StringBuilder cols = new StringBuilder();
+                        for (int i = 0; i < m.path("columns").size(); i++) {
+                            if (i > 0) cols.append(", ");
+                            cols.append(m.path("columns").get(i).asText());
+                        }
+                        out.append("｜列=[").append(cols).append("]");
+                    }
+                    out.append("\n");
+                }
+            } else {
+                out.append("- 未找到匹配文件（说明本地仓库当前没有该标的/关键字对应的文件）。\n");
+            }
+        }
+        return out.toString().strip();
+    }
+
+    static SandboxOutcome parseSandboxOutcome(JsonNode resp) {
+        long durationMs = resp.path("duration_ms").asLong(0);
+        String stdout = resp.path("stdout").asText("");
+        String stderr = resp.path("stderr").asText("");
+        String dataDir = resp.path("data_dir").asText("/data/quant-history15");
+        boolean truncated = resp.path("truncated").asBoolean(false);
+        if (resp.path("timed_out").asBoolean(false)) {
+            return new SandboxOutcome.TimedOut(durationMs, resp.path("error").asText("执行超时"), stdout, stderr);
+        }
+        if (resp.path("ok").asBoolean(false)) {
+            return new SandboxOutcome.Completed(durationMs, dataDir, stdout, stderr, truncated);
+        }
+        int exitCode = resp.path("exit_code").asInt(-1);
+        String error = resp.path("error").asText("");
+        return new SandboxOutcome.Failed(exitCode, durationMs, error, stdout, stderr);
+    }
+
+    private static String formatSandboxCompleted(SandboxOutcome.Completed c) {
+        StringBuilder out = new StringBuilder();
+        out.append("沙箱执行成功（耗时 ").append(c.durationMs()).append(" ms，数据目录 `")
+                .append(c.dataDir()).append("`，离线只读沙箱）\n");
+        if (!c.stdout().isBlank()) {
+            out.append("\n【stdout】\n").append(c.stdout().strip());
+        } else {
+            out.append("\n（脚本无标准输出，请用 print 打印结果）");
+        }
+        if (!c.stderr().isBlank()) {
+            out.append("\n\n【stderr】\n").append(c.stderr().strip());
+        }
+        if (c.truncated()) {
+            out.append("\n\n（注：输出较长已截断）");
+        }
+        return out.toString();
+    }
+
+    private static String formatSandboxTimedOut(SandboxOutcome.TimedOut t) {
+        StringBuilder out = new StringBuilder();
+        out.append("沙箱执行超时（耗时 ").append(t.durationMs()).append(" ms）：").append(t.reason());
+        if (!t.stdout().isBlank()) {
+            out.append("\n【已输出 stdout】\n").append(t.stdout().strip());
+        }
+        if (!t.stderr().isBlank()) {
+            out.append("\n【stderr】\n").append(t.stderr().strip());
+        }
+        return out.toString();
+    }
+
+    private static String formatSandboxFailed(SandboxOutcome.Failed f) {
+        StringBuilder out = new StringBuilder();
+        out.append("沙箱执行失败（exit=").append(f.exitCode()).append("，耗时 ").append(f.durationMs()).append(" ms）");
+        if (!f.error().isBlank()) {
+            out.append("：").append(f.error());
+        }
+        if (!f.stderr().isBlank()) {
+            out.append("\n【stderr】\n").append(f.stderr().strip());
+        }
+        if (!f.stdout().isBlank()) {
+            out.append("\n【stdout】\n").append(f.stdout().strip());
+        }
+        return out.toString();
+    }
+
+    private static JsonTransport socketTransport(String socketPath) {
+        if (socketPath == null || socketPath.isBlank()) {
+            return null;
+        }
+        Path path = Path.of(socketPath.trim());
+        return payload -> UnixJsonClient.call(path, payload);
+    }
+
+    @FunctionalInterface
+    public interface JsonTransport {
+        JsonNode invoke(Map<String, Object> payload) throws Exception;
+    }
+
+    public sealed interface SandboxOutcome permits SandboxOutcome.Completed, SandboxOutcome.TimedOut, SandboxOutcome.Failed {
+        record Completed(long durationMs, String dataDir, String stdout, String stderr, boolean truncated) implements SandboxOutcome {}
+        record TimedOut(long durationMs, String reason, String stdout, String stderr) implements SandboxOutcome {}
+        record Failed(int exitCode, long durationMs, String error, String stdout, String stderr) implements SandboxOutcome {}
+    }
+}

@@ -21,11 +21,11 @@ FeishuBotApplication (Java 21 虚拟线程 + Spring Boot 4.1 + AppCDS)
   │    ├─ ScheduledTaskStore / BotTaskScheduler (SQLite 持久化 + 旧 JSON 导入)
   │    └─ MemoryEvolution (SQLite 队列 → 提炼四份 Markdown 画像)
   ├─ AiConfig → OpenAIChatModel (兼容 DeepSeek / OpenCode Go) + 复用 AgentFactory
-  │    ├─ CHAT Agent (10 工具：文件沙箱 / 联网 / spawn_agent / schedule+stop / quant_backtest / list_tools)
-  │    ├─ SCHEDULED Agent (7 工具：结构隔离，不暴露 schedule/stop/quant_backtest)
+  │    ├─ CHAT Agent (15 工具：文件沙箱 / 联网 / spawn_agent / schedule+stop+list_tasks / quant_backtest+quant_strategies / server_status+quant_data_catalog+quant_python_sandbox / list_tools)
+  │    ├─ SCHEDULED Agent (7 工具：结构隔离，不暴露定时管理、量化研究与服务器沙箱工具)
   │    └─ Middleware 链：WorkspacePromptMiddleware → ToolResultEviction → Compaction → RepeatedFailureGuard → 脱敏日志 → 监控
-  └─ FeishuBotListener (systemd 加密凭据校验 + 白名单 + 去重 + 虚拟线程)
-       └─ AiReplyService → SessionTurnCoordinator(LocalSessionTurnGate) → Phaser 在途排空优雅停机
+  └─ FeishuBotListener (systemd 加密凭据校验 + 白名单 + 去重 + text/post 富文本 + 虚拟线程)
+       └─ AiReplyService → SessionTurnCoordinator(LocalSessionTurnGate) → FeishuSender(Card 2.0) → Phaser 在途排空优雅停机
 ```
 
 完整分步演进、AgentScope 2.1 机制拆解与本机/云端实测数据见 [HARNESS_REFACTOR_PLAYBOOK.md](HARNESS_REFACTOR_PLAYBOOK.md)。

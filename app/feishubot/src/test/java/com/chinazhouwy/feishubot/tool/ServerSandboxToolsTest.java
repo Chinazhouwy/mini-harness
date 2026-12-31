@@ -1,0 +1,173 @@
+package com.chinazhouwy.feishubot.tool;
+
+import com.fasterxml.jackson.databind.JsonNode;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import io.agentscope.core.message.ToolResultBlock;
+import io.agentscope.core.message.ToolResultState;
+import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
+
+import java.net.StandardProtocolFamily;
+import java.net.UnixDomainSocketAddress;
+import java.nio.ByteBuffer;
+import java.nio.channels.ServerSocketChannel;
+import java.nio.channels.SocketChannel;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
+import java.util.concurrent.atomic.AtomicReference;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+/** 验证服务器只读感知、行情目录检索与隔离 Python 沙箱工具（含真实 Unix Domain Socket 往返）。 */
+class ServerSandboxToolsTest {
+    private static final ObjectMapper JSON = new ObjectMapper();
+
+    @TempDir
+    Path tempDir;
+
+    @Test
+    void formatsServerStatusAndCatalogMatchesCleanly() throws Exception {
+        JsonNode statusJson = JSON.readTree("""
+                {
+                  "ok": true,
+                  "op": "status",
+                  "timestamp": "2026-12-31 08:00:00 CST",
+                  "host": {"hostname": "tench-vm", "os": "OpenCloudOS 9.4", "arch": "x86_64", "cpu_cores": 2, "loadavg": [0.42, 0.35, 0.28], "uptime_sec": 90000},
+                  "memory": {"total_mib": 3680.0, "available_mib": 1720.5, "swap_total_mib": 4096.0, "swap_free_mib": 2400.0},
+                  "disk_root": {"total_gib": 50.0, "available_gib": 14.8, "used_pct": 70.4},
+                  "data_dir_mounted": true,
+                  "units": [
+                    {"unit": "miniharness-feishubot.service", "active": "active", "sub": "running", "memory_mib": 192.3},
+                    {"unit": "quant-sandbox.socket", "active": "active", "sub": "listening"}
+                  ]
+                }
+                """);
+        JsonNode catalogJson = JSON.readTree("""
+                {
+                  "ok": true,
+                  "op": "catalog",
+                  "data_dir": "/data/quant-history15",
+                  "summary": {
+                    "as_of": "2026-12-31T07:52:50+08:00",
+                    "datasets": [{"kind": "etf", "saved": 604, "expected": 604, "start": "2011-12-26", "end": "2026-12-25"}]
+                  },
+                  "extra_subdirs": ["cpi", "dividend"],
+                  "query": "513100",
+                  "match_count": 2,
+                  "matches": [
+                    {"rel_path": "etf/sh513100.parquet", "rows": 3312, "date_start": "2013-05-15", "date_end": "2026-12-25", "columns": ["symbol", "date", "close"]},
+                    {"rel_path": "fund/513100.parquet", "rows": 3282, "date_start": "2013-05-15", "date_end": "2026-12-24", "columns": ["symbol", "date", "unit", "cumulative"]}
+                  ]
+                }
+                """);
+
+        ServerSandboxTools tools = new ServerSandboxTools(
+                payload -> "status".equals(payload.get("op")) ? statusJson : catalogJson,
+                payload -> JSON.readTree("""
+                        {"ok": true, "exit_code": 0, "timed_out": false, "duration_ms": 318, "data_dir": "/data/quant-history15", "stdout": "CAGR=16.4%\\nMAX_DD=-18.2%", "stderr": ""}
+                        """)
+        );
+
+        ToolResultBlock st = tools.serverStatus();
+        assertThat(st.getState()).isEqualTo(ToolResultState.SUCCESS);
+        assertThat(st.getOutput().toString())
+                .contains("tench-vm").contains("1720.5 MiB").contains("miniharness-feishubot.service").contains("192.3 MiB");
+
+        ToolResultBlock cat = tools.quantDataCatalog("513100");
+        assertThat(cat.getState()).isEqualTo(ToolResultState.SUCCESS);
+        assertThat(cat.getOutput().toString())
+                .contains("etf/sh513100.parquet").contains("fund/513100.parquet").contains("2026-12-25").contains("cumulative");
+
+        ToolResultBlock py = tools.runPythonSandbox("print('hello')", 20);
+        assertThat(py.getState()).isEqualTo(ToolResultState.SUCCESS);
+        assertThat(py.getOutput().toString()).contains("318 ms").contains("CAGR=16.4%");
+    }
+
+    @Test
+    void enforcesValidationAndHandlesTimeoutAndFailure() {
+        ServerSandboxTools unconfigured = new ServerSandboxTools("", "");
+        assertThat(unconfigured.serverStatus().getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(unconfigured.runPythonSandbox("print(1)", null).getState()).isEqualTo(ToolResultState.ERROR);
+
+        ServerSandboxTools timeoutTool = new ServerSandboxTools(
+                null,
+                payload -> JSON.readTree("""
+                        {"ok": false, "exit_code": -1, "timed_out": true, "duration_ms": 30001, "error": "sandbox execution timed out after 30s", "stdout": "partial", "stderr": ""}
+                        """)
+        );
+        assertThat(timeoutTool.runPythonSandbox("   ", 10).getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(timeoutTool.runPythonSandbox("x".repeat(25_000), 10).getState()).isEqualTo(ToolResultState.ERROR);
+
+        ToolResultBlock timedOut = timeoutTool.runPythonSandbox("while True: pass", 99);
+        assertThat(timedOut.getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(timedOut.getOutput().toString()).contains("超时").contains("partial");
+
+        ServerSandboxTools failTool = new ServerSandboxTools(
+                null,
+                payload -> JSON.readTree("""
+                        {"ok": false, "exit_code": 1, "timed_out": false, "duration_ms": 80, "stdout": "", "stderr": "KeyError: 'foo'"}
+                        """)
+        );
+        ToolResultBlock failed = failTool.runPythonSandbox("raise KeyError('foo')", 5);
+        assertThat(failed.getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(failed.getOutput().toString()).contains("exit=1").contains("KeyError");
+    }
+
+    @Test
+    void invokesRealUnixDomainSocketRoundTripAndClampsTimeout() throws Exception {
+        Path sock = Path.of("/tmp", "mh-sb-test-" + System.nanoTime() + ".sock");
+        AtomicReference<JsonNode> receivedReq = new AtomicReference<>();
+        try (ServerSocketChannel server = ServerSocketChannel.open(StandardProtocolFamily.UNIX)) {
+            server.bind(UnixDomainSocketAddress.of(sock));
+            Thread serverThread = Thread.ofVirtual().start(() -> {
+                try (SocketChannel client = server.accept()) {
+                    ByteBuffer buf = ByteBuffer.allocate(4096);
+                    StringBuilder sb = new StringBuilder();
+                    while (client.read(buf) != -1) {
+                        buf.flip();
+                        sb.append(StandardCharsets.UTF_8.decode(buf));
+                        buf.clear();
+                    }
+                    receivedReq.set(JSON.readTree(sb.toString()));
+                    String resp = """
+                            {"ok":true,"exit_code":0,"timed_out":false,"duration_ms":42,"data_dir":"/data/quant-history15","stdout":"PREMIUM_MEAN=2.14%","stderr":""}
+                            """;
+                    client.write(ByteBuffer.wrap(resp.getBytes(StandardCharsets.UTF_8)));
+                } catch (Exception ignored) {}
+            });
+
+            ServerSandboxTools tools = new ServerSandboxTools("", sock.toString());
+            ToolResultBlock ok = tools.runPythonSandbox("print('hi')", 120);
+            serverThread.join(3_000);
+
+            assertThat(ok.getState()).isEqualTo(ToolResultState.SUCCESS);
+            assertThat(ok.getOutput().toString()).contains("PREMIUM_MEAN=2.14%");
+            assertThat(receivedReq.get().path("timeout_sec").asInt()).isEqualTo(35);
+            assertThat(receivedReq.get().path("code").asText()).isEqualTo("print('hi')");
+        } finally {
+            java.nio.file.Files.deleteIfExists(sock);
+        }
+    }
+
+    @Test
+    void saveResearchRecordValidatesAndReturnsPersistedMetadata() {
+        ServerSandboxTools tools = new ServerSandboxTools(
+                null,
+                null,
+                payload -> JSON.readTree("""
+                        {"ok": true, "id": "abcdef0123456789abcdef01", "strategy_id": "ndx_dual_factor", "version": "v1", "status": "backtest", "alert_authorized": false}
+                        """)
+        );
+        ToolResultBlock bad = tools.saveResearchRecord("not-json");
+        assertThat(bad.getState()).isEqualTo(ToolResultState.ERROR);
+
+        ToolResultBlock ok = tools.saveResearchRecord("""
+                {"strategy_id":"ndx_dual_factor","name":"纳指双因子","version":"v1","status":"backtest"}
+                """);
+        assertThat(ok.getState()).isEqualTo(ToolResultState.SUCCESS);
+        assertThat(ok.getOutput().toString())
+                .contains("abcdef0123456789abcdef01")
+                .contains("ndx_dual_factor")
+                .contains("正式交易提醒授权=否");
+    }
+}

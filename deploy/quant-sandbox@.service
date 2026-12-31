@@ -1,0 +1,34 @@
+[Unit]
+Description=MiniHarness Air-Gapped Ephemeral Python Quant Sandbox (no network, read-only data)
+
+[Service]
+DynamicUser=yes
+Environment=QUANT_DATA_DIR=/data/quant-history15 OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 NUMEXPR_NUM_THREADS=1
+BindReadOnlyPaths=/var/lib/quant-history15:/data/quant-history15
+# 纵深防御：屏蔽所有宿主机密钥、凭据、业务库和其它服务套接字
+InaccessiblePaths=-/etc/quantlab -/etc/miniharness-assistant -/etc/credstore.encrypted -/var/lib/miniharness-feishubot -/var/lib/quant-research-ideas -/opt/quantlab/feishu -/run/dbus -/run/quant-idea.sock -/run/quant-inspect.sock -/run/quant-research-save.sock -/run/quant-research-control.sock
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+PrivateNetwork=yes
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+PrivateTmp=yes
+PrivateDevices=yes
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources @mount @reboot @swap @module @raw-io
+MemoryMax=512M
+CPUQuota=150%
+TasksMax=32
+RuntimeMaxSec=45
+ExecStart=/opt/quantlab/research-v1/.venv/bin/python -I -B /opt/miniharness-feishubot/scripts/quant_sandbox.py

@@ -6,6 +6,7 @@ import com.chinazhouwy.feishubot.schedule.ScheduleTaskTool;
 import com.chinazhouwy.feishubot.tool.DeepSeekWebTools;
 import com.chinazhouwy.feishubot.tool.FeishuTools;
 import com.chinazhouwy.feishubot.tool.QuantResearchTool;
+import com.chinazhouwy.feishubot.tool.ServerSandboxTools;
 import com.chinazhouwy.feishubot.tool.ToolList;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.model.Model;
@@ -54,6 +55,7 @@ public class AgentFactory implements AutoCloseable {
     private final DeepSeekWebTools webTools;
     private final ScheduleTaskTool scheduleTaskTool;
     private final QuantResearchTool quantResearchTool;
+    private final ServerSandboxTools serverSandboxTools;
     private final AgentEventStore eventStore;
     private final AgentWorkspace workspace;
     private final LearnedContextWindows learnedWindows = new LearnedContextWindows();
@@ -70,12 +72,25 @@ public class AgentFactory implements AutoCloseable {
                         QuantResearchTool quantResearchTool,
                         AgentEventStore eventStore,
                         AgentWorkspace workspace) {
+        this(model, stateStore, tools, webTools, scheduleTaskTool, quantResearchTool, null, eventStore, workspace);
+    }
+
+    public AgentFactory(Model model,
+                        AgentStateStore stateStore,
+                        FeishuTools tools,
+                        DeepSeekWebTools webTools,
+                        ScheduleTaskTool scheduleTaskTool,
+                        QuantResearchTool quantResearchTool,
+                        ServerSandboxTools serverSandboxTools,
+                        AgentEventStore eventStore,
+                        AgentWorkspace workspace) {
         this.model = model;
         this.stateStore = stateStore;
         this.tools = tools;
         this.webTools = webTools;
         this.scheduleTaskTool = scheduleTaskTool;
         this.quantResearchTool = quantResearchTool;
+        this.serverSandboxTools = serverSandboxTools;
         this.eventStore = eventStore;
         this.workspace = workspace;
     }
@@ -99,17 +114,20 @@ public class AgentFactory implements AutoCloseable {
     private ReActAgent buildAgent(Bot bot, EntryKind entryKind) {
         Toolkit toolkit = new Toolkit();
         toolkit.registerTool(tools);
-        if (webTools != null) {
+        if (webTools != null && webTools.isEnabled()) {
             toolkit.registerTool(webTools);
         }
         toolkit.registerAgentTool(tools.createSubAgentTool(model, stateStore, webTools, eventStore));
-        // 仅聊天入口开放定时任务管理与量化研究工具，定时执行入口在结构层面彻底隔离。
+        // 仅聊天入口开放定时任务管理、量化研究与服务器沙箱工具，定时执行入口在结构层面彻底隔离。
         if (entryKind == EntryKind.CHAT) {
             if (scheduleTaskTool != null) {
                 toolkit.registerTool(scheduleTaskTool);
             }
             if (quantResearchTool != null) {
                 toolkit.registerTool(quantResearchTool);
+            }
+            if (serverSandboxTools != null) {
+                toolkit.registerTool(serverSandboxTools);
             }
         }
         toolkit.registerTool(new ToolList());
