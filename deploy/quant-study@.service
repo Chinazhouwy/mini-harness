@@ -1,0 +1,28 @@
+[Unit]
+Description=Plan a public study and delegate code to the isolated sandbox
+Requires=quant-sandbox.socket quant-research-save.socket
+After=quant-sandbox.socket quant-research-save.socket
+
+[Service]
+User=quant-feishu
+StateDirectory=quant-public-series
+StateDirectoryMode=0755
+EnvironmentFile=/etc/quantlab/llm.env
+Environment=OPENBLAS_NUM_THREADS=1
+BindReadOnlyPaths=/var/lib/quant-history15/etf:/data/quant-history15/etf
+InaccessiblePaths=-/var/lib/miniharness-feishubot -/run/credentials -/etc/credstore.encrypted
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=220M
+CPUQuota=75%
+RuntimeMaxSec=260
+TasksMax=16
+ExecStart=/opt/quantlab/research-v1/.venv/bin/python -I -B /opt/miniharness-feishubot/scripts/quant_study.py

@@ -1,0 +1,13 @@
+[Unit]
+Description=MiniHarness on-demand public market research
+
+[Socket]
+ListenStream=/run/quant-study.sock
+SocketUser=quant-feishu
+SocketMode=0600
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target
