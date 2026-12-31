@@ -26,3 +26,5 @@ class StudyTests(unittest.TestCase):
                 q.run_case(p,q.compile_signal(p),'','sh510300',60,1,0)
             self.assertEqual(call.call_count,1)
             self.assertEqual(call.call_args.args[0],'sandbox')
+            code = call.call_args.args[1]['code']
+            self.assertEqual(code, code.strip())

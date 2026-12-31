@@ -131,7 +131,7 @@ def call(kind,payload):
 def run_case(plan,source,sha,ticker,window,parts,delay):
     cfg=dict(ticker=ticker,series=plan['series'],sha=sha,window=window,parts=parts,lag=delay,
              cooldown=plan['cooldown'],start=plan['start'],end=plan['end'],years=plan['years'])
-    code=source+'config = '+repr(cfg)+'\n'+Path(__file__).with_name('study_runner.py').read_text()
+    code=source+'config = '+repr(cfg)+'\n'+Path(__file__).with_name('study_runner.py').read_text().rstrip()
     run=call('sandbox',dict(code=code,timeout_sec=25))
     data=json.loads(run['stdout'])
     orders=[]
