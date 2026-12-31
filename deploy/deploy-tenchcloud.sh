@@ -131,7 +131,7 @@ chmod 0555 "$REL/scripts/"*.py
   echo "miniharness_git=$MH_SHA"
   echo "myquant_git=$MQ_SHA"
   echo "jar_sha256=$ACTUAL_SHA"
-  sha256sum "$REL/scripts/"*.py "$STAGE/myquant/"*
+  sha256sum "$REL/scripts/"*.py "$STAGE/myquant/"*.py "$STAGE/myquant/research.js"
 } > "$REL/RELEASE_MANIFEST.txt"
 chown -R root:quant-feishu "$REL"
 chmod -R a+rX "$REL"
