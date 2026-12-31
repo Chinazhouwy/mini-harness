@@ -42,7 +42,7 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 TZ = ZoneInfo("Asia/Shanghai")
-ENGINE_VERSION = "trusted-scorer-v4"
+ENGINE_VERSION = "trusted-scorer-v5"
 STATE_DIR = Path(os.environ.get("STATE_DIRECTORY", "/var/lib/quant-research-ideas"))
 DATA_DIR = Path(os.environ.get("QUANT_DATA_DIR", "/data/quant-history15"))
 
@@ -383,13 +383,9 @@ def load_bars_and_factors(symbol: str) -> dict[str, Any]:
 
     fund_navs: dict[date, tuple[float, float, float]] = {}
     fund_hash = "none"
-    fund_has_disclosure_time = False
     if fund_path is not None:
         fund_hash = sha256_file(fund_path)[:16]
         fdf = pq.read_table(fund_path).to_pandas().sort_values("date").reset_index(drop=True)
-        fund_has_disclosure_time = any(
-            col in fdf.columns for col in ("disclosure_time", "published_at", "nav_published_at")
-        )
         cum_fund = 1.0
         prev_u: float | None = None
         prev_cum: float | None = None
@@ -417,16 +413,6 @@ def load_bars_and_factors(symbol: str) -> dict[str, Any]:
                 prev_u = u
                 prev_cum = eff_cum
 
-    # 核查独立 ^NDX 指数与 USDCNY 汇率是否实际存在于本地只读数据仓（由执行器自行推导，禁止调用方伪装齐全）。
-    has_ndx_index = any(
-        (DATA_DIR / rel).is_file()
-        for rel in ("index/ndx.parquet", "index/^ndx.parquet", "extra/ndx.parquet", "extra/index_ndx.parquet")
-    )
-    has_usdcny_fx = any(
-        (DATA_DIR / rel).is_file()
-        for rel in ("fx/usdcny.parquet", "extra/usdcny.parquet", "extra/fx_usdcny.parquet")
-    )
-
     pq_hash = sha256_file(pq_path)[:16]
     snapshot_digest = sha256_hex(f"{full_sym}|{pq_hash}|{fac_hash}|{fund_hash}")[:20]
     return {
@@ -435,9 +421,6 @@ def load_bars_and_factors(symbol: str) -> dict[str, Any]:
         "bars": bars,
         "factors": events_by_date,
         "fund_navs": fund_navs,
-        "fund_has_disclosure_time": fund_has_disclosure_time,
-        "has_ndx_index": has_ndx_index,
-        "has_usdcny_fx": has_usdcny_fx,
         "data_snapshot_sha256": snapshot_digest,
         "data_end": bars[-1]["date"].isoformat(),
     }
@@ -464,16 +447,11 @@ def build_adjusted_close_series(bars: list[dict[str, Any]], factors: dict[date, 
 
 
 def derive_dual_factor_data_gaps(market: dict[str, Any]) -> list[str]:
-    """Derive actual data completeness gaps directly from read-only warehouse metadata."""
-    gaps: list[str] = []
-    if not market.get("has_ndx_index", False):
-        gaps.append("缺失独立 ^NDX（纳斯达克100美元指数）历史日线数据")
-    if not market.get("has_usdcny_fx", False):
-        gaps.append("缺失 USDCNY 汇率历史序列（无法将美元指数/净值换算对齐人民币场内 ETF 溢价）")
+    # This executor consumes only fund NAVs. Files present on disk are not evidence of use.
+    gaps = ["代理规则未使用独立 ^NDX 指数及 USDCNY 汇率序列",
+            "未按真实净值披露时间 disclosure_time 校验可用性"]
     if not market.get("fund_navs"):
         gaps.append(f"缺失标的 {market['full_sym']} 对应的场外基金净值文件")
-    elif not market.get("fund_has_disclosure_time", False):
-        gaps.append("场外 QDII 基金净值表缺失真实公布时间戳（disclosure_time），无法证明交易时点已知对应净值")
     return gaps
 
 
@@ -618,21 +596,8 @@ def execute_trusted_strategy_rules(
 
     if kind == "drawdown_premium_dual_factor":
         derived_gaps = derive_dual_factor_data_gaps(market)
-        if bool(rules.get("requires_ndx_index", False)) and (
-            not market.get("has_ndx_index", False) or not market.get("has_usdcny_fx", False)
-        ):
-            raise ValueError(
-                "本地仓库缺失独立 ^NDX 指数及 USDCNY 汇率数据，无法按 ^NDX 原口径回测；"
-                "缺口：" + "；".join(derived_gaps)
-            )
-        # 数据完整性由执行器独立推导：只要缺少 ^NDX、汇率或净值披露时间，无论是否省略 requires_ndx_index/data_gaps，
-        # 一律禁止进入 scored_backtest（正式计分排名），仅允许降级为明确标注代理诊断的 reproducible_study / exploratory！
-        if result_kind == "scored_backtest" and derived_gaps:
-            raise ValueError(
-                "drawdown_premium_dual_factor 缺失真实依据，禁止进入正式计分(scored_backtest)："
-                + "；".join(derived_gaps)
-                + "。请改用 result_kind='reproducible_study' 执行非排名代理诊断（scorable=false）。"
-            )
+        if result_kind == "scored_backtest" or rules.get("requires_ndx_index"):
+            raise ValueError("；".join(derived_gaps) + "。仅支持非排名代理研究 reproducible_study。")
         fund_navs: dict[date, tuple[float, float, float]] = market["fund_navs"]
         if not fund_navs:
             raise ValueError(f"缺少标的 {market['full_sym']} 对应的场外基金净值文件，无法计算溢价率")
@@ -1584,7 +1549,7 @@ def handle(req: dict[str, Any]) -> dict[str, Any]:
                 oos_split_date=oos_split,
                 asset_type=asset_type,
             )
-            scorable = True
+            scorable = not (req.get("is_smoke_test") or source == "联调")
             verified_by = ENGINE_VERSION
             data_end_str = scored_payload["data_end"]
             data_stale = scored_payload["data_stale"]

@@ -11,7 +11,6 @@ set -euo pipefail
 # 6. 任一校验失败自动完整回滚 Java、systemd 单元、原启停状态及 my-quant 四份文件，并复验旧服健康
 
 HOST="${1:-tenchCloud}"
-MODE="${2:-full}"
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
 MY_QUANT_ROOT="${MY_QUANT_ROOT:-/Users/chinazhouwy/Documents/ChatGPT/股票基金/my-quant}"
@@ -45,12 +44,13 @@ MH_SHA="$(git -C "$REPO_ROOT" rev-parse --short HEAD 2>/dev/null || echo 'nogit'
 MQ_SHA="$(git -C "$MY_QUANT_ROOT" rev-parse --short HEAD 2>/dev/null || echo 'nogit')"
 JAR_SHA256="$(shasum -a 256 "$JAR" | awk '{print $1}')"
 RELEASE_ID="${MH_SHA}-$(date +%Y%m%d%H%M%S)"
-echo "[1/6] 本地产物核验：mode=${MODE} miniharness=${MH_SHA} my-quant=${MQ_SHA} release=${RELEASE_ID} jar_sha256=${JAR_SHA256:0:16}..."
+echo "[1/6] 本地产物核验：miniharness=${MH_SHA} my-quant=${MQ_SHA} release=${RELEASE_ID} jar_sha256=${JAR_SHA256:0:16}..."
 
 echo "[2/6] 云端完整备份（配置、原启停态、my-quant 四文件、SQLite、当前可用版本；原服务保持在线）..."
 ssh -o BatchMode=yes "$HOST" "RELEASE_ID='$RELEASE_ID' bash -s" <<'REMOTE_BACKUP'
 set -euo pipefail
 BK="/var/backups/miniharness/${RELEASE_ID}"
+umask 077
 mkdir -p "$BK/units" "$BK/research-panel" "$BK/research-v1"
 
 UNITS=(
@@ -76,6 +76,7 @@ done
 if [[ -f /var/lib/miniharness-feishubot/data/miniharness.db ]]; then
   python3 -c "import sqlite3; src=sqlite3.connect('/var/lib/miniharness-feishubot/data/miniharness.db'); dst=sqlite3.connect('$BK/miniharness.db'); src.backup(dst); dst.close(); src.close()"
 fi
+umask 022
 mkdir -p /opt/miniharness-feishubot-releases
 if [[ -d /opt/miniharness-feishubot && ! -L /opt/miniharness-feishubot ]]; then
   cp -a /opt/miniharness-feishubot "/opt/miniharness-feishubot-releases/legacy-${RELEASE_ID}"
@@ -113,8 +114,8 @@ if [[ "$ACTUAL_SHA" != "$EXPECTED_SHA" ]]; then
   exit 1
 fi
 rm -rf "$REL"
-mkdir -p "$REL/scripts"
 "$JAVA21" -Djarmode=tools -jar "$STAGE/feishubot-0.1.0.jar" extract --destination "$REL"
+mkdir -p "$REL/scripts"
 cp "$STAGE/scripts/"*.py "$REL/scripts/"
 chmod 0555 "$REL/scripts/"*.py
 "$PY_VENV" -m py_compile \
@@ -151,9 +152,10 @@ elif [[ -d /opt/miniharness-feishubot ]]; then
 fi
 
 rollback() {
+  trap - ERR
   echo "!!! 检测到发布或健康检查失败，执行完整自动回滚（Java + systemd 原启停态 + my-quant 四文件）!!!" >&2
   systemctl stop miniharness-feishubot.service 2>/dev/null || true
-  if [[ -n "$PREV_TARGET" && -d "$PREV_TARGET" ]]; then
+  if [[ ( -L /opt/miniharness-feishubot || ! -e /opt/miniharness-feishubot ) && -n "$PREV_TARGET" && -d "$PREV_TARGET" ]]; then
     ln -sfn "$PREV_TARGET" /opt/miniharness-feishubot.rollback
     mv -Tf /opt/miniharness-feishubot.rollback /opt/miniharness-feishubot
   fi
@@ -178,7 +180,10 @@ rollback() {
       [[ "$active" == "active" ]] && systemctl start "$unit" 2>/dev/null || systemctl stop "$unit" 2>/dev/null || true
     fi
   done < "$BK/unit_states.txt"
-  sleep 4
+  for _ in $(seq 1 25); do
+    if curl -sf "http://127.0.0.1:8080/api/events?limit=1" >/dev/null; then break; fi
+    sleep 1
+  done
   if systemctl is-active --quiet miniharness-feishubot.service && curl -sf 'http://127.0.0.1:8080/api/events?limit=1' >/dev/null; then
     echo ">>> 自动回滚成功，原有服务与全部配套单元已恢复健康 <<<" >&2
   else
@@ -189,12 +194,12 @@ rollback() {
 trap rollback ERR
 
 # 确保唯一飞书接收端
-systemctl disable --now quant-feishu.service 2>/dev/null || true
-systemctl stop miniharness-feishubot.service 2>/dev/null || true
+systemctl disable --now quant-feishu.service
+systemctl stop miniharness-feishubot.service
 
 # 原子切换 /opt/miniharness-feishubot 软链
 if [[ -d /opt/miniharness-feishubot && ! -L /opt/miniharness-feishubot ]]; then
-  rm -rf /opt/miniharness-feishubot
+  mv /opt/miniharness-feishubot "$BK/original-app"
 fi
 ln -sfn "$REL" /opt/miniharness-feishubot.next
 mv -Tf /opt/miniharness-feishubot.next /opt/miniharness-feishubot
@@ -252,13 +257,13 @@ fi
 NEW_INV="$(systemctl show -p InvocationID --value miniharness-feishubot.service)"
 NEW_PID="$(systemctl show -p MainPID --value miniharness-feishubot.service)"
 INST_LOG="$(journalctl _SYSTEMD_INVOCATION_ID="$NEW_INV" --no-pager)"
-echo "$INST_LOG" | grep -q "provider=opencode_go"
-echo "$INST_LOG" | grep -q "model=deepseek-v4.1-flash-fast"
-echo "$INST_LOG" | grep -q "飞书长连接已启动"
-echo "$INST_LOG" | grep -q "allowlistRestricted=true"
+grep -q "provider=opencode_go" <<< "$INST_LOG"
+grep -q "model=deepseek-v4.1-flash-fast" <<< "$INST_LOG"
+grep -q "飞书长连接已启动" <<< "$INST_LOG"
+grep -q "allowlistRestricted=true" <<< "$INST_LOG"
 
 # 真实工具套接字往返检查（以 quant-feishu 身份：非法拒绝 + 合法探索保存 + /api/research 读回 + 清理探针文件）
-su -s /bin/bash quant-feishu -c 'python3 - <<'\''PY'\''
+PROBE_ID=$(su -s /bin/bash quant-feishu -c 'python3 - <<'\''PY'\''
 import json, socket, urllib.request
 def call_sock(path, payload):
     with socket.socket(socket.AF_UNIX) as s:
@@ -280,7 +285,7 @@ sv_ok = call_sock("/run/quant-research-save.sock", {
     "name": "部署联调探针（非排名）",
     "version": "v1",
     "status": "backtest",
-    "result_kind": "exploratory",
+    "result_kind": "scored_backtest",
     "is_smoke_test": True,
     "source": "联调",
     "symbol": "512890",
@@ -288,15 +293,13 @@ sv_ok = call_sock("/run/quant-research-save.sock", {
     "end": "2025-01-10",
     "capital": 10000,
     "hypothesis": "验证受信任保存与原管理页接口读回链路",
-    "rules": {"kind": "exploratory_probe"},
+    "rules": {"kind": "buy_and_hold"},
+    "logic": "联调模拟买入持有，验证计算、保存与读回",
     "params": {},
     "code": "print(\"probe\")",
     "data_source": "quant-history15",
     "ai_summary": "部署探针验证",
     "risk_warnings": "联调样本不参赛",
-    "strategy": {"final": 10000.0, "gain": 0.0, "cagr": 0.0, "drawdown": 0.0, "trades": 0, "costs": 0.0},
-    "hold": {"final": 10000.0, "gain": 0.0, "cagr": 0.0, "drawdown": 0.0, "trades": 1, "costs": 5.0},
-    "equity_curve": [{"date": "2025-01-02", "equity": 10000.0}, {"date": "2025-01-10", "equity": 10000.0}],
 })
 assert sv_ok.get("ok") is True and sv_ok.get("scorable") is False, sv_ok
 probe_id = sv_ok["run_id"]
@@ -304,19 +307,21 @@ with urllib.request.urlopen("http://127.0.0.1:8765/api/research", timeout=8) as 
     arena = json.loads(r.read().decode())
 ids = {it.get("run_id") or it.get("id"): it for it in arena.get("ideas", [])}
 assert probe_id in ids and ids[probe_id].get("scorable") is False, f"probe {probe_id} missing or scorable in /api/research"
-print("ALL 3 SOCKETS + LEGITIMATE SAVE + /api/research READBACK VERIFIED:", probe_id)
-PY'
-# 清理合成探针文件，不污染线上策略列表
-python3 -c '
-import json
+print(probe_id)
+PY')
+python3 - "$PROBE_ID" <<'CLEAN_PROBE'
+import json, re, sys
 from pathlib import Path
-for p in Path("/var/lib/quant-research-ideas").glob("*.json"):
-    try:
-        if json.loads(p.read_text()).get("strategy_id") == "deploy_smoke_probe":
-            p.unlink()
-    except Exception:
-        pass
-'
+key = sys.argv[1]
+if not re.fullmatch('[a-zA-Z0-9_-]+', key):
+    raise ValueError("invalid probe id")
+p = Path('/var/lib/quant-research-ideas') / (key + '.json')
+rec = json.loads(p.read_text())
+if rec['strategy_id'] != 'deploy_smoke_probe' or not rec['is_smoke_test']:
+    raise ValueError("unexpected probe record")
+p.unlink()
+print("Verified three sockets and panel readback", key)
+CLEAN_PROBE
 
 trap - ERR
 rm -rf "$STAGE"
@@ -324,4 +329,4 @@ echo "健康检查全部通过！PID=${NEW_PID} InvocationID=${NEW_INV} Release=
 REMOTE_SWITCH
 
 echo "[6/6] 打印线上运行状态与内存占用 ..."
-ssh -o BatchMode=yes "$HOST" "systemctl status quant-inspect.socket quant-sandbox.socket quant-research-save.socket miniharness-feishubot.service --no-pager -l | head -n 75"
+ssh -o BatchMode=yes "$HOST" "systemctl show quant-inspect.socket quant-sandbox.socket quant-research-save.socket miniharness-feishubot.service -p Id -p ActiveState -p MemoryCurrent"

@@ -524,6 +524,13 @@ class CodexAuditRegressionTest(unittest.TestCase):
     # --- Round 3 #2: Dual factor cannot sneak into scored_backtest by omitting requires_ndx_index/data_gaps ---
     def test_round3_dual_factor_cannot_bypass_data_gaps_into_scored_backtest(self):
         dates = make_synthetic_etf_parquet(self.data_dir, "sz159941", days=120)
+        import pandas as pd
+        for name in ("index/ndx.parquet", "fx/usdcny.parquet"):
+            path = self.data_dir / name
+            path.parent.mkdir(exist_ok=True)
+            path.touch()
+        nav = self.data_dir / "fund/159941.parquet"
+        pd.read_parquet(nav).assign(disclosure_time=None).to_parquet(nav)
         # Omit requires_ndx_index and data_gaps -> MUST STILL BE REJECTED for scored_backtest!
         res_bypass = self.invoke_save(
             self._base_exploratory(
