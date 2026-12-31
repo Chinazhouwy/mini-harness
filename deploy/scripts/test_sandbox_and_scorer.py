@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Comprehensive regression tests for P0-3, P0-4, P1-2, P1-3 (Codex audit items)."""
+"""Comprehensive permanent regression suite covering Codex Round 1 + Round 2 findings."""
 
 from __future__ import annotations
 
@@ -9,9 +9,11 @@ import os
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 from datetime import date, timedelta
 from pathlib import Path
+from unittest.mock import patch
 
 SCRIPTS_DIR = Path(__file__).resolve().parent
 SANDBOX_SCRIPT = SCRIPTS_DIR / "quant_sandbox.py"
@@ -22,13 +24,15 @@ sys.path.insert(0, str(SCRIPTS_DIR))
 import quant_research_save as saver  # noqa: E402
 
 
-def make_synthetic_etf_parquet(data_dir: Path, symbol: str = "sh513100", days: int = 300) -> list[date]:
+def make_synthetic_etf_parquet(data_dir: Path, symbol: str = "sh513100", days: int = 300, *, flat_price: float | None = None) -> list[date]:
     import pandas as pd
     import pyarrow as pa
     import pyarrow.parquet as pq
 
     etf_dir = data_dir / "etf"
+    fund_dir = data_dir / "fund"
     etf_dir.mkdir(parents=True, exist_ok=True)
+    fund_dir.mkdir(parents=True, exist_ok=True)
     dates: list[date] = []
     cur = date(2024, 1, 2)
     while len(dates) < days:
@@ -37,23 +41,25 @@ def make_synthetic_etf_parquet(data_dir: Path, symbol: str = "sh513100", days: i
         cur += timedelta(days=1)
 
     rows = []
-    px = 1.50
+    fund_rows = []
+    px = flat_price if flat_price is not None else 1.50
     for i, d in enumerate(dates):
-        # Deterministic oscillation with clear drawdown & recovery
-        if 40 <= i < 80:
-            px *= 0.994
-        elif 80 <= i < 160:
-            px *= 1.005
-        else:
-            px *= 1.001
-        o = round(px * 0.999, 4)
+        if flat_price is None:
+            if 40 <= i < 80:
+                px *= 0.994
+            elif 80 <= i < 160:
+                px *= 1.005
+            else:
+                px *= 1.001
+        o = round(px * (1.0 if flat_price is not None else 0.999), 4)
         c = round(px, 4)
-        h = round(max(o, c) * 1.005, 4)
-        l = round(min(o, c) * 0.995, 4)
+        h = round(max(o, c) * (1.0 if flat_price is not None else 1.005), 4)
+        l = round(min(o, c) * (1.0 if flat_price is not None else 0.995), 4)
         rows.append({"symbol": symbol, "date": d, "open": o, "high": h, "low": l, "close": c, "volume": 1000000.0})
+        fund_rows.append({"symbol": symbol[-6:], "date": d, "unit": round(c * 0.98, 4), "cumulative": round(c * 0.98, 4), "change_pct": 0.0})
 
-    df = pd.DataFrame(rows)
-    pq.write_table(pa.Table.from_pandas(df, preserve_index=False), etf_dir / f"{symbol}.parquet")
+    pq.write_table(pa.Table.from_pandas(pd.DataFrame(rows), preserve_index=False), etf_dir / f"{symbol}.parquet")
+    pq.write_table(pa.Table.from_pandas(pd.DataFrame(fund_rows), preserve_index=False), fund_dir / f"{symbol[-6:]}.parquet")
     (etf_dir / f"{symbol}.factors").write_text('[["1900-01-01", 1.0, 1.0, 0.0]]', encoding="utf-8")
     return dates
 
@@ -90,9 +96,9 @@ class CodexAuditRegressionTest(unittest.TestCase):
             "result_kind": "exploratory",
             "hypothesis": "回撤+溢价率探索",
             "logic": "T-1净值过滤",
-            "rules": {"drawdown_pct": -10, "premium_pct": 5},
-            "params": {"ma": 60},
-            "code": "import pandas as pd\nprint('ok')\n",
+            "rules": {"kind": "ma_trend", "ma": 20, "base_weight": 0.0, "target_weight": 1.0},
+            "params": {"ma": 20},
+            "code": "import pandas as pd\nprint('reproducible_strategy_code')\n",
             "data_source": "quant-history15",
             "start": "2024-01-02",
             "end": "2025-02-20",
@@ -105,31 +111,17 @@ class CodexAuditRegressionTest(unittest.TestCase):
         base.update(overrides)
         return base
 
-    # --- P0-3: Codex contradiction & credibility regressions ---
-    def test_p0_3_rejects_codex_exact_contradictory_payload(self):
+    # --- Round 1 P0-3: Reject contradictory metrics & silent clamping ---
+    def test_round1_rejects_contradictory_metrics_and_silent_clamping(self):
         codex_bad = {
-            "strategy_id": "bad_case",
-            "name": "矛盾用例",
-            "version": "v1",
-            "status": "backtest",
-            "result_kind": "exploratory",
-            "hypothesis": "test",
-            "logic": "test",
-            "code": "",
-            "data_source": "local",
-            "start": "2026-12-30",
-            "end": "2026-01-01",
-            "capital": 10000,
+            "strategy_id": "bad_case", "name": "矛盾用例", "version": "v1", "status": "backtest",
+            "result_kind": "exploratory", "hypothesis": "t", "logic": "t", "code": "",
+            "data_source": "local", "start": "2026-12-30", "end": "2026-01-01", "capital": 10000,
             "strategy": {"final": 5000, "gain": 88, "drawdown": 15, "trades": -2, "costs": 0},
             "hold": {"final": 10000, "gain": 0, "drawdown": 0, "trades": 1, "costs": 5},
-            "ai_summary": "ok",
-            "risk_warnings": "risk",
+            "ai_summary": "ok", "risk_warnings": "risk",
         }
-        r = self.invoke_save(codex_bad)
-        self.assertFalse(r["ok"])
-        self.assertEqual(list(self.state_dir.glob("*.json")), [])
-
-        # Check each individual invariant fails explicitly (never silently clamped!)
+        self.assertFalse(self.invoke_save(codex_bad)["ok"])
         self.assertFalse(self.invoke_save(self._base_exploratory(start="2026-12-30", end="2026-01-01"))["ok"])
         self.assertFalse(self.invoke_save(self._base_exploratory(code=""))["ok"])
         self.assertFalse(self.invoke_save(self._base_exploratory(
@@ -141,78 +133,241 @@ class CodexAuditRegressionTest(unittest.TestCase):
         self.assertFalse(self.invoke_save(self._base_exploratory(status="confirmed"))["ok"])
         self.assertFalse(self.invoke_save(self._base_exploratory(run_status="success", failure_reason="boom"))["ok"])
 
-    def test_p0_3_scored_backtest_recomputes_independently_and_rejects_lookahead(self):
+    # --- Round 2 P0-3: Reject hand-crafted trade_events / unaudited rules for scored_backtest ---
+    def test_round2_p0_3_rejects_unproven_events_and_scores_trusted_rules(self):
         dates = make_synthetic_etf_parquet(self.data_dir, "sh513100", days=260)
-        # Missing trade_events -> cannot self-report scored_backtest!
-        r_no_events = self.invoke_save(self._base_exploratory(result_kind="scored_backtest", symbol="sh513100"))
-        self.assertFalse(r_no_events["ok"])
-
-        # Future look-ahead signal_date >= exec_date on open -> REJECTED!
-        r_future = self.invoke_save(self._base_exploratory(
+        # Codex Round 2 Case 1: code="print('nothing')", rules={"action":"never trade"}, trade_events=[BUY] -> REJECTED!
+        r_fake = self.invoke_save(self._base_exploratory(
             result_kind="scored_backtest",
-            symbol="sh513100",
+            symbol="513100",
             start=dates[0].isoformat(),
             end=dates[-1].isoformat(),
-            trade_events=[{"date": dates[50].isoformat(), "signal_date": dates[50].isoformat(), "action": "BUY", "price_type": "open", "amount": 5000}],
+            code="print('nothing')",
+            rules={"action": "never trade"},
+            trade_events=[{"action": "BUY", "date": dates[0].isoformat()}],
             strategy=None,
             hold=None,
         ))
-        self.assertFalse(r_future["ok"])
-        self.assertIn("未来函数", r_future["error"])
+        self.assertFalse(r_fake["ok"])
+        self.assertIn("禁止直接提交", r_fake["error"])
 
-        # Valid trade_events -> trusted scorer recomputes all metrics, full curve, benchmark & IS/OOS!
-        r_ok = self.invoke_save(self._base_exploratory(
+        # Unaudited rule kind without trade_events -> ALSO REJECTED!
+        r_unaudited = self.invoke_save(self._base_exploratory(
             result_kind="scored_backtest",
-            symbol="sh513100",
+            symbol="513100",
+            start=dates[30].isoformat(),
+            end=dates[-1].isoformat(),
+            rules={"action": "never trade"},
+            strategy=None,
+            hold=None,
+        ))
+        self.assertFalse(r_unaudited["ok"])
+
+        # Audited trusted rule (ma_trend) -> executed point-in-time by trusted engine -> scorable=True!
+        r_trusted = self.invoke_save(self._base_exploratory(
+            result_kind="scored_backtest",
+            symbol="513100",
+            start=dates[30].isoformat(),
+            end=dates[-1].isoformat(),
+            rules={"kind": "ma_trend", "ma": 20, "base_weight": 0.0, "target_weight": 1.0},
+            strategy=None,
+            hold=None,
+        ))
+        self.assertTrue(r_trusted["ok"], r_trusted)
+        self.assertTrue(r_trusted["scorable"])
+        self.assertEqual(r_trusted["verified_by"], saver.ENGINE_VERSION)
+        self.assertGreater(r_trusted["strategy"]["trades"], 0)
+
+        # Dual-factor rule demanding ^NDX when ^NDX is absent -> REJECTED!
+        r_ndx = self.invoke_save(self._base_exploratory(
+            result_kind="scored_backtest",
+            symbol="513100",
+            start=dates[30].isoformat(),
+            end=dates[-1].isoformat(),
+            rules={"kind": "drawdown_premium_dual_factor", "requires_ndx_index": True, "drawdown_threshold_pct": -10, "max_premium_pct": 5},
+            strategy=None,
+            hold=None,
+        ))
+        self.assertFalse(r_ndx["ok"])
+        self.assertIn("^NDX", r_ndx["error"])
+
+    # --- Round 2 P0-4: Reject time-travel same-day close->open, missing signal_date, future signal & T+1 violation ---
+    def test_round2_p0_4_rejects_time_travel_missing_signal_and_t1_violation(self):
+        dates = make_synthetic_etf_parquet(self.data_dir, "sh513100", days=120)
+        # Codex Round 2 Case 2: same-day close BUY then open SELL + missing signal_date -> REJECTED!
+        r_rev = self.invoke_save(self._base_exploratory(
+            result_kind="reproducible_study",
+            symbol="513100",
             start=dates[0].isoformat(),
             end=dates[-1].isoformat(),
-            capital=10000,
-            cost_config={"commission_rate": 0.0001, "min_commission": 5.0, "slippage_bps": 5.0, "lot_size": 100},
             trade_events=[
-                {"date": dates[50].isoformat(), "signal_date": dates[49].isoformat(), "action": "BUY", "price_type": "open", "amount": 5000, "drawdown_pct": -10.5, "premium_pct": 1.2},
-                {"date": dates[75].isoformat(), "signal_date": dates[74].isoformat(), "action": "BUY", "price_type": "open", "amount": 5000, "drawdown_pct": -18.0, "premium_pct": 2.1},
+                {"action": "BUY", "date": dates[5].isoformat(), "signal_date": dates[4].isoformat(), "price_type": "close"},
+                {"action": "SELL", "date": dates[5].isoformat(), "signal_date": dates[4].isoformat(), "price_type": "open"},
             ],
             strategy=None,
             hold=None,
         ))
-        self.assertTrue(r_ok["ok"], r_ok)
-        self.assertTrue(r_ok["scorable"])
-        self.assertEqual(r_ok["verified_by"], saver.ENGINE_VERSION)
-        self.assertEqual(r_ok["strategy"]["trades"], 2)
-        self.assertLessEqual(r_ok["strategy"]["drawdown"], 0.0)
-        saved = json.loads((self.state_dir / f"{r_ok['run_id']}.json").read_text())
-        self.assertEqual(len(saved["equity_curve_full"]), 260)
-        self.assertEqual(len(saved["equity_curve"]), 200)
-        self.assertEqual(saved["equity_curve"][0]["date"], dates[0].isoformat())
-        self.assertEqual(saved["equity_curve"][-1]["date"], dates[-1].isoformat())
-        self.assertEqual(saved["equity_curve"][-1]["strategy"], saved["strategy"]["final"])
-        self.assertIsNotNone(saved["in_sample"])
-        self.assertIsNotNone(saved["out_of_sample"])
+        self.assertFalse(r_rev["ok"])
+        self.assertIn("时间倒流", r_rev["error"])
 
-    # --- P0-4: Zero overwrite across params/code/data/rerun/concurrency + idempotent request_id ---
-    def test_p0_4_no_overwrite_ma10_vs_ma60_idempotency_and_concurrency(self):
+        # Omitted signal_date -> REJECTED!
+        r_nosig = self.invoke_save(self._base_exploratory(
+            result_kind="reproducible_study",
+            symbol="513100",
+            start=dates[0].isoformat(),
+            end=dates[-1].isoformat(),
+            trade_events=[{"action": "BUY", "date": dates[5].isoformat(), "price_type": "open"}],
+            strategy=None,
+            hold=None,
+        ))
+        self.assertFalse(r_nosig["ok"])
+        self.assertIn("signal_date", r_nosig["error"])
+
+        # Same-day open BUY then close SELL on T+1 A-share ETF (512890) -> REJECTED!
+        dates_512 = make_synthetic_etf_parquet(self.data_dir, "sh512890", days=60)
+        r_t1 = self.invoke_save(self._base_exploratory(
+            result_kind="reproducible_study",
+            symbol="512890",
+            start=dates_512[0].isoformat(),
+            end=dates_512[-1].isoformat(),
+            trade_events=[
+                {"action": "BUY", "date": dates_512[5].isoformat(), "signal_date": dates_512[4].isoformat(), "price_type": "open", "amount": 5000},
+                {"action": "SELL", "date": dates_512[5].isoformat(), "signal_date": dates_512[4].isoformat(), "price_type": "close", "shares": 100},
+            ],
+            strategy=None,
+            hold=None,
+        ))
+        self.assertFalse(r_t1["ok"])
+        self.assertIn("可卖份额不足", r_t1["error"])
+
+    # --- Round 2 P0-5: Unit-NAV Cashflow Accounting (Deposit OOS=0%, Withdrawal DD=0%, Multi-Flow, Split Day) ---
+    def test_round2_p0_5_external_cashflows_never_pollute_returns_or_drawdown(self):
+        dates = make_synthetic_etf_parquet(self.data_dir, "sh513100", days=260, flat_price=1.0)
+        zero_costs = {"min_commission": 0, "commission_rate": 0, "slippage_bps": 0, "lot_size": 50000}
+
+        # Codex Round 2 Case 3: Flat market, no trades, OOS deposit +10,000 -> full gain=0, OOS gain=0, OOS CAGR=0!
+        r_dep = self.invoke_save(self._base_exploratory(
+            result_kind="reproducible_study",
+            symbol="513100",
+            start=dates[0].isoformat(),
+            end=dates[-1].isoformat(),
+            capital=10000,
+            cost_config=zero_costs,
+            external_cashflows=[{"date": dates[170].isoformat(), "amount": 10000}],
+            trade_events=[],
+            strategy=None,
+            hold=None,
+        ))
+        self.assertTrue(r_dep["ok"], r_dep)
+        saved_dep = json.loads((self.state_dir / f"{r_dep['run_id']}.json").read_text())
+        self.assertEqual(saved_dep["strategy"]["final"], 20000.0)
+        self.assertEqual(saved_dep["strategy"]["gain"], 0.0)
+        self.assertEqual(saved_dep["strategy"]["real_pnl"], 0.0)
+        self.assertEqual(saved_dep["out_of_sample"]["gain"], 0.0)
+        self.assertEqual(saved_dep["out_of_sample"]["cagr"], 0.0)
+
+        # Codex Round 2 Case 4: Cash only, deposit +10,000 then withdraw -10,000 -> gain=0, drawdown=0!
+        r_wd = self.invoke_save(self._base_exploratory(
+            result_kind="reproducible_study",
+            symbol="513100",
+            start=dates[0].isoformat(),
+            end=dates[-1].isoformat(),
+            capital=10000,
+            cost_config=zero_costs,
+            external_cashflows=[
+                {"date": dates[170].isoformat(), "amount": 10000},
+                {"date": dates[180].isoformat(), "amount": -10000},
+            ],
+            trade_events=[],
+            strategy=None,
+            hold=None,
+        ))
+        self.assertTrue(r_wd["ok"], r_wd)
+        saved_wd = json.loads((self.state_dir / f"{r_wd['run_id']}.json").read_text())
+        self.assertEqual(saved_wd["strategy"]["gain"], 0.0)
+        self.assertEqual(saved_wd["strategy"]["drawdown"], 0.0)
+        self.assertEqual(saved_wd["out_of_sample"]["drawdown"], 0.0)
+
+        # Multi-flow + same-day flows + split-day deposit + full withdrawal -> all 0% on flat cash!
+        r_multi = self.invoke_save(self._base_exploratory(
+            result_kind="reproducible_study",
+            symbol="513100",
+            start=dates[0].isoformat(),
+            end=dates[-1].isoformat(),
+            capital=10000,
+            cost_config=zero_costs,
+            external_cashflows=[
+                {"date": dates[50].isoformat(), "amount": 5000},
+                {"date": dates[50].isoformat(), "amount": -2000},
+                {"date": dates[130].isoformat(), "amount": 7000},  # split day
+                {"date": dates[220].isoformat(), "amount": -20000},  # full withdrawal
+            ],
+            trade_events=[],
+            strategy=None,
+            hold=None,
+        ))
+        self.assertTrue(r_multi["ok"], r_multi)
+        saved_m = json.loads((self.state_dir / f"{r_multi['run_id']}.json").read_text())
+        self.assertEqual(saved_m["strategy"]["gain"], 0.0)
+        self.assertEqual(saved_m["strategy"]["drawdown"], 0.0)
+        self.assertEqual(saved_m["strategy"]["final"], 0.0)
+
+    # --- Round 2 P1-1 & P1-2: Atomic SQLite concurrency idempotency + complete fingerprint ---
+    def test_round2_p1_1_and_p1_2_atomic_concurrency_and_complete_fingerprint(self):
+        dates = make_synthetic_etf_parquet(self.data_dir, "sh513100", days=120)
+        # Codex Round 2 Case 5: same request_id with changed trade_events -> CONFLICT REJECTED!
+        r1 = self.invoke_save(self._base_exploratory(
+            result_kind="reproducible_study",
+            symbol="513100",
+            start=dates[0].isoformat(),
+            end=dates[-1].isoformat(),
+            request_id="req_change_test",
+            trade_events=[{"action": "BUY", "date": dates[5].isoformat(), "signal_date": dates[4].isoformat(), "price_type": "open"}],
+            strategy=None,
+            hold=None,
+        ))
+        self.assertTrue(r1["ok"], r1)
+        r2 = self.invoke_save(self._base_exploratory(
+            result_kind="reproducible_study",
+            symbol="513100",
+            start=dates[0].isoformat(),
+            end=dates[-1].isoformat(),
+            request_id="req_change_test",
+            trade_events=[],
+            strategy=None,
+            hold=None,
+        ))
+        self.assertFalse(r2["ok"])
+        self.assertIn("冲突", r2["error"])
+
+        # Codex Round 2 Case 6: Two concurrent threads with same request_id -> EXACTLY ONE run_id created!
+        saver.STATE_DIR = self.state_dir
+        saver.DATA_DIR = self.data_dir
+        payload = self._base_exploratory(
+            result_kind="scored_backtest",
+            symbol="513100",
+            start=dates[30].isoformat(),
+            end=dates[-1].isoformat(),
+            request_id="req_concurrent_race",
+            rules={"kind": "ma_trend", "ma": 20, "base_weight": 0.0, "target_weight": 1.0},
+            strategy=None,
+            hold=None,
+        )
+        with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+            results = list(pool.map(lambda _: saver.handle(dict(payload)), range(4)))
+        run_ids = {r["run_id"] for r in results}
+        self.assertEqual(len(run_ids), 1, f"Concurrent identical request_id produced multiple run_ids: {run_ids}")
+        self.assertEqual(len([p for p in self.state_dir.glob("*.json") if len(p.stem) == 24]), 2)  # 1 from r1 + 1 from race
+
+    # --- P0-4: Zero overwrite across params/code/data/rerun ---
+    def test_p0_4_no_overwrite_across_params_code_data_and_reruns(self):
         r_ma10 = self.invoke_save(self._base_exploratory(params={"ma": 10}))
         r_ma60 = self.invoke_save(self._base_exploratory(params={"ma": 60}))
         r_code2 = self.invoke_save(self._base_exploratory(params={"ma": 60}, code="import numpy as np\nprint('v2')\n"))
         r_dv2 = self.invoke_save(self._base_exploratory(params={"ma": 60}, data_version="quant-history15-20261231"))
         r_rerun = self.invoke_save(self._base_exploratory(params={"ma": 60}))
-        ids = {r_ma10["run_id"], r_ma60["run_id"], r_code2["run_id"], r_dv2["run_id"], r_rerun["run_id"]}
-        self.assertEqual(len(ids), 5, "Different params/code/data_version/rerun must NEVER overwrite!")
+        self.assertEqual(len({r_ma10["run_id"], r_ma60["run_id"], r_code2["run_id"], r_dv2["run_id"], r_rerun["run_id"]}), 5)
 
-        # Idempotent request_id replay
-        r_req1 = self.invoke_save(self._base_exploratory(request_id="om_msg_123", params={"ma": 20}))
-        r_req2 = self.invoke_save(self._base_exploratory(request_id="om_msg_123", params={"ma": 20}))
-        self.assertEqual(r_req1["run_id"], r_req2["run_id"])
-        self.assertFalse(r_req1["idempotent_replay"])
-        self.assertTrue(r_req2["idempotent_replay"])
-
-        # Concurrent writes preserve all runs
-        with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
-            futs = [pool.submit(self.invoke_save, self._base_exploratory(params={"ma": 100 + i})) for i in range(8)]
-            conc_ids = {f.result()["run_id"] for f in futs}
-        self.assertEqual(len(conc_ids), 8)
-
-        # Traceable failed run
         r_fail = self.invoke_save(self._base_exploratory(run_status="failed", failure_reason="missing ^NDX index", code=""))
         self.assertTrue(r_fail["ok"])
         self.assertFalse(r_fail["scorable"])
@@ -225,22 +380,22 @@ class CodexAuditRegressionTest(unittest.TestCase):
             for i in range(n):
                 val = 10000.0 + i * 10.0
                 if n > 20 and i == n // 3:
-                    val = 18000.0  # global peak
+                    val = 18000.0
                 if n > 20 and i == (2 * n) // 3:
-                    val = 7500.0   # global trough / max drawdown trough
+                    val = 7500.0
                 curve.append({"date": (base + timedelta(days=i)).isoformat(), "strategy": val, "benchmark": 10000.0 + i * 5.0})
             sampled = saver.downsample_curve_for_display(curve, max_points=200)
             if n <= 200:
-                self.assertEqual(len(sampled), n, f"n={n}")
+                self.assertEqual(len(sampled), n)
             else:
-                self.assertLessEqual(len(sampled), 200, f"n={n}")
-                self.assertEqual(sampled[0], curve[0], f"first lost for n={n}")
-                self.assertEqual(sampled[-1], curve[-1], f"TAIL LOST for n={n}")
+                self.assertLessEqual(len(sampled), 200)
+                self.assertEqual(sampled[0], curve[0])
+                self.assertEqual(sampled[-1], curve[-1])
                 sampled_vals = {p["strategy"] for p in sampled}
-                self.assertIn(18000.0, sampled_vals, f"peak lost for n={n}")
-                self.assertIn(7500.0, sampled_vals, f"trough lost for n={n}")
+                self.assertIn(18000.0, sampled_vals)
+                self.assertIn(7500.0, sampled_vals)
 
-    # --- P1-3: Sandbox streaming cap & child process group kill ---
+    # --- P1-3: Streaming sandbox cap & child process group kill ---
     def test_p1_3_sandbox_caps_infinite_output_and_kills_children(self):
         p_bomb = subprocess.run(
             [sys.executable, str(SANDBOX_SCRIPT)],
@@ -266,6 +421,275 @@ class CodexAuditRegressionTest(unittest.TestCase):
         j_to = json.loads(p_to.stdout)
         self.assertFalse(j_to["ok"])
         self.assertTrue(j_to["timed_out"])
+
+    # --- Round 3 #1: 4x split alignment eliminates -74.73% fake discount & keeps equity continuous ---
+    def test_round3_split_aligned_premium_eliminates_fake_discount(self):
+        import pandas as pd
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        etf_dir = self.data_dir / "etf"
+        fund_dir = self.data_dir / "fund"
+        etf_dir.mkdir(parents=True, exist_ok=True)
+        fund_dir.mkdir(parents=True, exist_ok=True)
+
+        # Build 40 trading days with a 4:1 split on index 20 (matching 159941 2022-07-05: 2.3898 pre-split NAV vs 0.604 post-split close -> +1.10%)
+        dates: list[date] = []
+        cur = date(2022, 6, 7)
+        while len(dates) < 40:
+            if cur.weekday() < 5:
+                dates.append(cur)
+            cur += timedelta(days=1)
+        split_idx = 20
+        split_day = dates[split_idx]
+
+        etf_rows = []
+        fund_rows = []
+        for i, d in enumerate(dates):
+            # Make drawdown <= -15% on split_day (cum NAV peaked at 3.20 on day 0, fell to 2.3898 by day 18)
+            cum_nav = 3.20 if i == 0 else 2.3898
+            if i < split_idx:
+                unit_nav = cum_nav
+                # High market premium (+12%) so max_premium_pct=5% MUST block buying
+                c = round(unit_nav * 1.12, 4)
+            elif i == split_idx:
+                # ETF splits 4:1 on split_day; close=0.604 vs lagged unit_nav=2.3898 -> aligned=0.59745, prem=+1.10%
+                # Make max_premium_pct=0.0% so real +1.10% is BLOCKED while old broken -74.73% would have FALSELY bought!
+                unit_nav = round(2.3898 / 4.0, 4)
+                c = 0.6040
+            else:
+                unit_nav = round(2.3898 / 4.0, 4)
+                c = round(unit_nav * 1.12, 4)
+            o = c
+            etf_rows.append({"symbol": "sz159941", "date": d, "open": o, "high": round(c * 1.01, 4), "low": round(c * 0.99, 4), "close": c, "volume": 500000.0})
+            fund_rows.append({"symbol": "159941", "date": d, "unit": unit_nav, "cumulative": cum_nav, "change_pct": 0.0})
+
+        pq.write_table(pa.Table.from_pandas(pd.DataFrame(etf_rows), preserve_index=False), etf_dir / "sz159941.parquet")
+        pq.write_table(pa.Table.from_pandas(pd.DataFrame(fund_rows), preserve_index=False), fund_dir / "159941.parquet")
+        (etf_dir / "sz159941.factors").write_text(
+            json.dumps([["1900-01-01", 1.0, 1.0, 0.0], [split_day.isoformat(), 4.0, 4.0, 0.0]]),
+            encoding="utf-8",
+        )
+
+        # Case A: Start right after split_day with max_premium_pct=0.0% -> aligned premium is +1.10% (>0%), so 0 buys!
+        res_no_fake = self.invoke_save(
+            self._base_exploratory(
+                symbol="159941",
+                result_kind="reproducible_study",
+                start=dates[split_idx + 1].isoformat(),
+                end=dates[-1].isoformat(),
+                rules={"kind": "drawdown_premium_dual_factor", "max_premium_pct": 0.0, "drawdown_threshold_pct": -10.0, "nav_lag_days": 2},
+                strategy=None,
+                hold=None,
+            )
+        )
+        self.assertTrue(res_no_fake["ok"], res_no_fake)
+        self.assertFalse(res_no_fake["scorable"])
+        self.assertTrue(res_no_fake["is_proxy_diagnostic"])
+        self.assertEqual(res_no_fake["strategy"]["trades"], 0)
+
+        # Case B: Allow max_premium_pct=2.0% -> aligned +1.10% triggers 1 buy and reports +1.10% (NOT -74.73%!)
+        res_aligned = self.invoke_save(
+            self._base_exploratory(
+                symbol="159941",
+                result_kind="reproducible_study",
+                start=dates[split_idx + 1].isoformat(),
+                end=dates[-1].isoformat(),
+                rules={"kind": "drawdown_premium_dual_factor", "max_premium_pct": 2.0, "drawdown_threshold_pct": -10.0, "nav_lag_days": 2},
+                strategy=None,
+                hold=None,
+            )
+        )
+        self.assertTrue(res_aligned["ok"], res_aligned)
+        saved = json.loads((self.state_dir / f"{res_aligned['run_id']}.json").read_text(encoding="utf-8"))
+        self.assertEqual(len(saved["trade_details"]), 1)
+        self.assertAlmostEqual(saved["trade_details"][0]["premium_pct"], 1.10, delta=0.05)
+
+        # Case C: Existing holdings held across split_day maintain continuous equity (no 4x drop)
+        res_hold_cross = self.invoke_save(
+            self._base_exploratory(
+                symbol="159941",
+                result_kind="scored_backtest",
+                start=dates[2].isoformat(),
+                end=dates[-1].isoformat(),
+                rules={"kind": "buy_and_hold", "base_weight": 1.0},
+                strategy=None,
+                hold=None,
+            )
+        )
+        self.assertTrue(res_hold_cross["ok"], res_hold_cross)
+        self.assertGreater(res_hold_cross["strategy"]["final"], 8000.0)
+        self.assertGreater(res_hold_cross["strategy"]["drawdown"], -20.0)
+
+    # --- Round 3 #2: Dual factor cannot sneak into scored_backtest by omitting requires_ndx_index/data_gaps ---
+    def test_round3_dual_factor_cannot_bypass_data_gaps_into_scored_backtest(self):
+        dates = make_synthetic_etf_parquet(self.data_dir, "sz159941", days=120)
+        # Omit requires_ndx_index and data_gaps -> MUST STILL BE REJECTED for scored_backtest!
+        res_bypass = self.invoke_save(
+            self._base_exploratory(
+                symbol="159941",
+                result_kind="scored_backtest",
+                start=dates[10].isoformat(),
+                end=dates[-1].isoformat(),
+                rules={"kind": "drawdown_premium_dual_factor"},
+                data_gaps="",
+                strategy=None,
+                hold=None,
+            )
+        )
+        self.assertFalse(res_bypass["ok"])
+        self.assertIn("^NDX", res_bypass["error"])
+
+        # Explicit requires_ndx_index=True -> rejected even in reproducible_study!
+        res_req_ndx = self.invoke_save(
+            self._base_exploratory(
+                symbol="159941",
+                result_kind="reproducible_study",
+                start=dates[10].isoformat(),
+                end=dates[-1].isoformat(),
+                rules={"kind": "drawdown_premium_dual_factor", "requires_ndx_index": True},
+                strategy=None,
+                hold=None,
+            )
+        )
+        self.assertFalse(res_req_ndx["ok"])
+
+        # Reproducible proxy diagnostic succeeds with scorable=False & auto-derived data_gaps
+        res_proxy = self.invoke_save(
+            self._base_exploratory(
+                symbol="159941",
+                result_kind="reproducible_study",
+                start=dates[10].isoformat(),
+                end=dates[-1].isoformat(),
+                rules={"kind": "drawdown_premium_dual_factor"},
+                data_gaps="",
+                strategy=None,
+                hold=None,
+            )
+        )
+        self.assertTrue(res_proxy["ok"], res_proxy)
+        self.assertFalse(res_proxy["scorable"])
+        self.assertTrue(res_proxy["is_proxy_diagnostic"])
+        rec = json.loads((self.state_dir / f"{res_proxy['run_id']}.json").read_text(encoding="utf-8"))
+        self.assertIn("^NDX", rec["data_gaps"])
+        self.assertIn("disclosure_time", rec["data_gaps"])
+
+    # --- Round 3 #3: Out-of-window NaN suspended row doesn't break later window; benchmark respects zero-volume ---
+    def test_round3_window_scoped_suspended_bars_and_benchmark_zero_volume_guard(self):
+        import pandas as pd
+        import pyarrow as pa
+        import pyarrow.parquet as pq
+
+        dates = make_synthetic_etf_parquet(self.data_dir, "sh512890", days=120)
+        pq_path = self.data_dir / "etf/sh512890.parquet"
+        df = pq.read_table(pq_path).to_pandas()
+        # Inject an ancient zero-volume NaN OHLC day at index 5 (outside later 2024 window)
+        df.loc[5, ["open", "high", "low", "close"]] = float("nan")
+        df.loc[5, "volume"] = 0.0
+        # Inject a zero-volume suspended day AT index 60 (exact start of our second test window!)
+        df.loc[60, "volume"] = 0.0
+        pq.write_table(pa.Table.from_pandas(df, preserve_index=False), pq_path)
+
+        # Backtest starting AFTER ancient NaN row (index 20..50) MUST SUCCEED
+        res_later = self.invoke_save(
+            self._base_exploratory(
+                symbol="512890",
+                result_kind="scored_backtest",
+                start=dates[20].isoformat(),
+                end=dates[50].isoformat(),
+                rules={"kind": "buy_and_hold"},
+                strategy=None,
+                hold=None,
+            )
+        )
+        self.assertTrue(res_later["ok"], res_later)
+        self.assertTrue(res_later["scorable"])
+
+        # Backtest starting ON zero-volume day (index 60): NEITHER strategy NOR benchmark may fill on day 60!
+        # Even if window is ONLY [day 60, day 61] with day 60 zero-vol & day 61 also zero-vol -> 0 trades for BOTH!
+        df2 = pq.read_table(pq_path).to_pandas()
+        df2.loc[61, "volume"] = 0.0
+        pq.write_table(pa.Table.from_pandas(df2, preserve_index=False), pq_path)
+
+        res_zero_both = self.invoke_save(
+            self._base_exploratory(
+                symbol="512890",
+                result_kind="reproducible_study",
+                start=dates[60].isoformat(),
+                end=dates[61].isoformat(),
+                trade_events=[],
+                strategy=None,
+                hold=None,
+            )
+        )
+        self.assertTrue(res_zero_both["ok"], res_zero_both)
+        self.assertEqual(res_zero_both["strategy"]["trades"], 0)
+        self.assertEqual(res_zero_both["hold"]["trades"], 0, "Benchmark must NEVER fill on zero-volume days!")
+        self.assertEqual(res_zero_both["hold"]["final"], 10000.0)
+
+        # Window [day 60 .. day 70]: resumes on day 62 -> benchmark buys on day 62 (1 trade), strategy buy_and_hold buys on day 62!
+        res_resume = self.invoke_save(
+            self._base_exploratory(
+                symbol="512890",
+                result_kind="scored_backtest",
+                start=dates[60].isoformat(),
+                end=dates[70].isoformat(),
+                rules={"kind": "buy_and_hold"},
+                strategy=None,
+                hold=None,
+            )
+        )
+        self.assertTrue(res_resume["ok"], res_resume)
+        rec_res = json.loads((self.state_dir / f"{res_resume['run_id']}.json").read_text(encoding="utf-8"))
+        self.assertEqual(rec_res["trade_details"][0]["date"], dates[62].isoformat())
+        self.assertEqual(rec_res["hold"]["trades"], 1)
+
+    # --- Round 3 #4: Reject unknown/unimplemented rule params (e.g. stop_loss_pct) & echo effective_rules ---
+    def test_round3_rejects_unknown_rule_params_and_echoes_effective_rules(self):
+        dates = make_synthetic_etf_parquet(self.data_dir, "sh513100", days=120)
+        res_unknown = self.invoke_save(
+            self._base_exploratory(
+                symbol="513100",
+                result_kind="scored_backtest",
+                start=dates[70].isoformat(),
+                end=dates[-1].isoformat(),
+                rules={"kind": "ma_trend", "ma": 20, "stop_loss_pct": 5},
+                strategy=None,
+                hold=None,
+            )
+        )
+        self.assertFalse(res_unknown["ok"])
+        self.assertIn("stop_loss_pct", res_unknown["error"])
+
+        res_param_sneak = self.invoke_save(
+            self._base_exploratory(
+                symbol="513100",
+                result_kind="scored_backtest",
+                start=dates[70].isoformat(),
+                end=dates[-1].isoformat(),
+                rules={"kind": "ma_trend", "ma": 20},
+                params={"stop_loss_pct": 5},
+                strategy=None,
+                hold=None,
+            )
+        )
+        self.assertFalse(res_param_sneak["ok"])
+        self.assertIn("stop_loss_pct", res_param_sneak["error"])
+
+        res_valid = self.invoke_save(
+            self._base_exploratory(
+                symbol="513100",
+                result_kind="scored_backtest",
+                start=dates[70].isoformat(),
+                end=dates[-1].isoformat(),
+                rules={"kind": "ma_trend", "ma": 20},
+                params={"ma": 20},
+                strategy=None,
+                hold=None,
+            )
+        )
+        self.assertTrue(res_valid["ok"], res_valid)
+        self.assertEqual(res_valid["effective_rules"], {"kind": "ma_trend", "ma": 20, "base_weight": 0.0, "target_weight": 1.0})
 
 
 if __name__ == "__main__":

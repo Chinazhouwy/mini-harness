@@ -141,9 +141,12 @@ public final class ServerSandboxTools {
 
     @Tool(name = "quant_save_research",
             description = "将策略研究结果提交至受信任校验与独立计分服务并写入 my-quant 原有「策略管理」页面（沙箱本身无写权限）。"
-                    + "支持两类 result_kind："
-                    + "(1) scored_backtest（正式计分回测，默认）：必须传 symbol、trade_events（成交事件序列，含 date/action/signal_date/price_type/amount或target_weight）、rules、params、code、cost_config，由受信任服务读取原始行情独立重算全部收益/回撤/成本/资金曲线与基准，绝不采信模型自报数字；"
-                    + "(2) exploratory（探索性研究）：显式标记 scorable=false 不进正式排名，仍强制校验数学一致性与日期合法性。"
+                    + "严格区分三类 result_kind："
+                    + "(1) scored_backtest（正式计分回测）：禁止提交调用方手填 trade_events；必须传 symbol 与受支持的结构化 rules"
+                    + "（仅白名单 kind: buy_and_hold / ma_trend / ma_cross，未知或未实现参数如 stop_loss_pct 会被直接拒绝），"
+                    + "由可信引擎读取原始行情现场逐时点生成成交、扣成本并独立计分；"
+                    + "(2) reproducible_study（可复现/代理研究，scorable=false 不进正式排名）：支持传结构化代理规则（如缺 ^NDX 时的 drawdown_premium_dual_factor）或传带 signal_date 的 trade_events 供独立重放校验；"
+                    + "(3) exploratory（自由探索记录，scorable=false 不进正式排名）：记录探索性研究结论与数据缺口。"
                     + "每次不同参数/代码/重跑均生成独立不可变 run_id，严禁覆盖历史实验，严禁设为正式交易提醒。")
     public ToolResultBlock saveResearchRecord(
             @ToolParam(name = "record_json", description = "符合策略管理 Schema 的完整脱敏 JSON 字符串（不含任何密钥或个人真实账户明细）")
@@ -170,6 +173,10 @@ public final class ServerSandboxTools {
             }
             JsonNode st = resp.path("strategy");
             JsonNode hd = resp.path("hold");
+            JsonNode effRules = resp.path("effective_rules");
+            String rulesNote = effRules.isObject() && !effRules.isEmpty()
+                    ? "\n生效规则回显：" + effRules
+                    : "";
             String metricsSummary = st.isObject() && hd.isObject()
                     ? String.format(Locale.ROOT,
                             "\n可信计分结果：策略期末 %.2f 元（累计 %+.2f%%，年化 %+.2f%%，最大回撤 %.2f%%，成交 %d 笔，总费用 %.2f 元） vs 基准 %.2f 元（%+.2f%%，回撤 %.2f%%）",
@@ -178,7 +185,7 @@ public final class ServerSandboxTools {
                             hd.path("final").asDouble(), hd.path("gain").asDouble(), hd.path("drawdown").asDouble())
                     : "";
             return ToolResultBlock.success(String.format(Locale.ROOT,
-                    "已保存至 my-quant 原策略管理页面（#research）：runId=%s｜strategy=%s｜version=%s｜类型=%s（可计分=%s）｜校验器=%s｜数据截止=%s%s｜正式交易提醒授权=否%s",
+                    "已保存至 my-quant 原策略管理页面（#research）：runId=%s｜strategy=%s｜version=%s｜类型=%s（可计分=%s）｜校验器=%s｜数据截止=%s%s｜正式交易提醒授权=否%s%s",
                     resp.path("run_id").asText(resp.path("id").asText("-")),
                     resp.path("strategy_id").asText("-"),
                     resp.path("strategy_version").asText(resp.path("version").asText("-")),
@@ -187,6 +194,7 @@ public final class ServerSandboxTools {
                     resp.path("verified_by").asText("-"),
                     resp.path("data_end").asText("-"),
                     resp.path("data_stale").asBoolean(false) ? "(数据滞后)" : "",
+                    rulesNote,
                     metricsSummary));
         } catch (Exception e) {
             log.warn("quant_save_research 调用失败: {}", e.getMessage());

@@ -192,4 +192,54 @@ public final class ReminderStateStore {
     public record ControlRecord(
             String eventKey, String chatId, String day,
             String mode, String label, String detail, long createdAt) {}
+
+    public void upsertItemState(String chatId, LocalDate day, ReminderControlPolicy.ParsedFeedback fb, String rawLabel) {
+        String key = chatId + "#" + day + "#" + fb.scope();
+        long now = System.currentTimeMillis();
+        db.write(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "INSERT OR REPLACE INTO reminder_item_states " +
+                    "(chat_day_scope, chat_id, day, scope, mode, label, filled_amount, filled_unit, " +
+                    "remaining_amount, remaining_unit, fill_price, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)")) {
+                ps.setString(1, key);
+                ps.setString(2, chatId);
+                ps.setString(3, day.toString());
+                ps.setString(4, fb.scope());
+                ps.setString(5, fb.mode());
+                ps.setString(6, rawLabel);
+                ps.setString(7, fb.filledAmount() == null ? null : fb.filledAmount().toPlainString());
+                ps.setString(8, fb.filledUnit());
+                ps.setString(9, fb.remainingAmount() == null ? null : fb.remainingAmount().toPlainString());
+                ps.setString(10, fb.remainingUnit());
+                ps.setString(11, fb.fillPrice() == null ? null : fb.fillPrice().toPlainString());
+                ps.setLong(12, now);
+                ps.executeUpdate();
+                return null;
+            }
+        });
+    }
+
+    public Optional<ItemState> itemState(String chatId, LocalDate day, String scope) {
+        String key = chatId + "#" + day + "#" + scope;
+        return db.read(conn -> {
+            try (PreparedStatement ps = conn.prepareStatement(
+                    "SELECT scope, mode, label, filled_amount, filled_unit, remaining_amount, remaining_unit, fill_price, updated_at " +
+                    "FROM reminder_item_states WHERE chat_day_scope = ?")) {
+                ps.setString(1, key);
+                try (ResultSet rs = ps.executeQuery()) {
+                    if (!rs.next()) return Optional.empty();
+                    return Optional.of(new ItemState(
+                            rs.getString(1), rs.getString(2), rs.getString(3),
+                            rs.getString(4), rs.getString(5), rs.getString(6),
+                            rs.getString(7), rs.getString(8), rs.getLong(9)));
+                }
+            }
+        });
+    }
+
+    public record ItemState(
+            String scope, String mode, String label,
+            String filledAmount, String filledUnit,
+            String remainingAmount, String remainingUnit,
+            String fillPrice, long updatedAt) {}
 }

@@ -340,7 +340,8 @@ public final class QuantResearchTool {
         req.put("id", id);
         req.put("request_id", id);
         req.put("idea", idea);
-        req.put("force_refresh", true);
+        // 由后端 ideas.py 校验 request_id + 实际数据快照/规则/引擎版本决定幂等复用或重新计算，不盲目强刷生成重复记录。
+        req.put("force_refresh", false);
         String reqJson = JSON.writeValueAsString(req) + "\n";
         try (SocketChannel channel = SocketChannel.open(StandardProtocolFamily.UNIX)) {
             channel.connect(address);

@@ -170,4 +170,139 @@ class ServerSandboxToolsTest {
                 .contains("ndx_dual_factor")
                 .contains("正式交易提醒授权=否");
     }
+
+    @Test
+    void round3ContractMatchesPythonScorerForSuccessAndRejectedInputs() throws Exception {
+        // 1) 验证 Java 工具描述与 Python 契约一致：禁止手填 trade_events 走 scored_backtest，支持回显 effective_rules
+        var toolAnn = ServerSandboxTools.class
+                .getDeclaredMethod("saveResearchRecord", String.class)
+                .getAnnotation(io.agentscope.core.tool.Tool.class);
+        assertThat(toolAnn.description())
+                .contains("禁止提交调用方手填 trade_events")
+                .contains("stop_loss_pct")
+                .contains("reproducible_study");
+
+        // 2) 若本机存在 Python 沙箱脚本与 my-quant 虚拟环境，执行真实 Java -> Python 进程集成测试（成功 + 拒绝）
+        Path script = Path.of("").toAbsolutePath().resolve("../../deploy/scripts/quant_research_save.py").normalize();
+        if (!java.nio.file.Files.isRegularFile(script)) {
+            script = Path.of("").toAbsolutePath().resolve("deploy/scripts/quant_research_save.py").normalize();
+        }
+        Path pyBin = Path.of("/Users/chinazhouwy/Documents/ChatGPT/股票基金/my-quant/.venv/bin/python");
+        if (!java.nio.file.Files.isRegularFile(script) || !java.nio.file.Files.isExecutable(pyBin)) {
+            return;
+        }
+        Path dataDir = tempDir.resolve("data");
+        Path stateDir = tempDir.resolve("state");
+        java.nio.file.Files.createDirectories(dataDir.resolve("etf"));
+        java.nio.file.Files.createDirectories(stateDir);
+        // 生成 80 天合成 ETF Parquet 供 Java->Python 真实调用验证
+        Process mk = new ProcessBuilder(pyBin.toString(), "-c", """
+                import pandas as pd, sys
+                from pathlib import Path
+                out = Path(sys.argv[1])
+                dates = pd.bdate_range('2024-01-02', periods=80)
+                prices = [1.0 + 0.005 * i for i in range(80)]
+                pd.DataFrame({
+                    'date': [d.date() for d in dates],
+                    'open': prices, 'high': [p*1.01 for p in prices],
+                    'low': [p*0.99 for p in prices], 'close': prices,
+                    'volume': [100000.0]*80
+                }).to_parquet(out / 'etf/sh512890.parquet', index=False)
+                (out / 'etf/sh512890.factors').write_text('[]', encoding='utf-8')
+                """, dataDir.toString()).start();
+        assertThat(mk.waitFor()).isEqualTo(0);
+
+        Path finalScript = script;
+        ServerSandboxTools.JsonTransport pythonSubprocess = payload -> {
+            ProcessBuilder pb = new ProcessBuilder(pyBin.toString(), "-B", finalScript.toString());
+            pb.environment().put("QUANT_DATA_DIR", dataDir.toString());
+            pb.environment().put("STATE_DIRECTORY", stateDir.toString());
+            Process p = pb.start();
+            p.getOutputStream().write(JSON.writeValueAsBytes(payload));
+            p.getOutputStream().close();
+            String stdout = new String(p.getInputStream().readAllBytes(), StandardCharsets.UTF_8);
+            p.waitFor();
+            return JSON.readTree(stdout);
+        };
+        ServerSandboxTools liveTools = new ServerSandboxTools(null, null, pythonSubprocess);
+
+        // 成功路径：结构化 buy_and_hold 规则通过可信引擎现场生成并回显 effective_rules
+        ToolResultBlock okRes = liveTools.saveResearchRecord("""
+                {
+                  "strategy_id": "java_py_contract_ok",
+                  "name": "Java到Python契约集成测试",
+                  "strategy_version": "v1",
+                  "status": "backtest",
+                  "result_kind": "scored_backtest",
+                  "symbol": "512890",
+                  "start": "2024-02-01",
+                  "end": "2024-04-15",
+                  "capital": 10000,
+                  "hypothesis": "验证结构化规则契约",
+                  "logic": "首日开盘全仓买入并持有至期末",
+                  "rules": {"kind": "buy_and_hold", "base_weight": 1.0},
+                  "params": {},
+                  "code": "print('ok')",
+                  "data_source": "synthetic",
+                  "ai_summary": "集成测试",
+                  "risk_warnings": "仅测试"
+                }
+                """);
+        assertThat(okRes.getState()).as(okRes.getOutput().toString()).isEqualTo(ToolResultState.SUCCESS);
+        assertThat(okRes.getOutput().toString())
+                .contains("可计分=是")
+                .contains("生效规则回显")
+                .contains("buy_and_hold");
+
+        // 失败路径 1：scored_backtest 传手填 trade_events 必须被拒绝
+        ToolResultBlock badEvents = liveTools.saveResearchRecord("""
+                {
+                  "strategy_id": "java_py_contract_bad_ev",
+                  "name": "非法手填事件",
+                  "strategy_version": "v1",
+                  "status": "backtest",
+                  "result_kind": "scored_backtest",
+                  "symbol": "512890",
+                  "start": "2024-02-01",
+                  "end": "2024-04-15",
+                  "capital": 10000,
+                  "hypothesis": "测试拒绝手填事件",
+                  "logic": "手填事件测试",
+                  "rules": {"kind": "buy_and_hold"},
+                  "trade_events": [{"signal_date":"2024-01-31","date":"2024-02-01","action":"BUY","price_type":"open","target_weight":1.0}],
+                  "params": {},
+                  "code": "print('bad')",
+                  "data_source": "synthetic",
+                  "ai_summary": "测试",
+                  "risk_warnings": "测试"
+                }
+                """);
+        assertThat(badEvents.getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(badEvents.getOutput().toString()).contains("禁止直接提交");
+
+        // 失败路径 2：ma_trend 携带未实现参数 stop_loss_pct=5 必须被明确拒绝
+        ToolResultBlock badStop = liveTools.saveResearchRecord("""
+                {
+                  "strategy_id": "java_py_contract_bad_stop",
+                  "name": "未知止损参数",
+                  "strategy_version": "v1",
+                  "status": "backtest",
+                  "result_kind": "scored_backtest",
+                  "symbol": "512890",
+                  "start": "2024-03-01",
+                  "end": "2024-04-15",
+                  "capital": 10000,
+                  "hypothesis": "测试拒绝未实现止损参数",
+                  "logic": "带未知止损参数的均线测试",
+                  "rules": {"kind": "ma_trend", "ma": 10, "stop_loss_pct": 5},
+                  "params": {},
+                  "code": "print('bad')",
+                  "data_source": "synthetic",
+                  "ai_summary": "测试",
+                  "risk_warnings": "测试"
+                }
+                """);
+        assertThat(badStop.getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(badStop.getOutput().toString()).contains("stop_loss_pct");
+    }
 }

@@ -7,7 +7,7 @@ import java.util.regex.Pattern;
  */
 public final class LogSanitizer {
     private static final Pattern SECRET_PATTERN =
-            Pattern.compile("(?i)(bearer\\s+|sk-|cli_|api[_-]?key\\s*[=:]\\s*|secret\\s*[=:]\\s*)([A-Za-z0-9._\\-]{6,})");
+            Pattern.compile("(?i)(bearer\\s+|oc_sk_|sk-|cli_|api[_-]?key\\s*[=:]\\s*|secret\\s*[=:]\\s*)([A-Za-z0-9._\\-]{6,})");
 
     private LogSanitizer() {}
 

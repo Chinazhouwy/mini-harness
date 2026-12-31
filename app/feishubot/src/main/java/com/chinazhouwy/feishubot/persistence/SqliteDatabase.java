@@ -303,7 +303,24 @@ public final class SqliteDatabase implements AutoCloseable {
                 category      TEXT NOT NULL,
                 first_seen_at INTEGER NOT NULL
             )
+            """,
             """
+            CREATE TABLE IF NOT EXISTS reminder_item_states (
+                chat_day_scope   TEXT PRIMARY KEY,
+                chat_id          TEXT NOT NULL,
+                day              TEXT NOT NULL,
+                scope            TEXT NOT NULL,
+                mode             TEXT NOT NULL,
+                label            TEXT NOT NULL,
+                filled_amount    TEXT,
+                filled_unit      TEXT,
+                remaining_amount TEXT,
+                remaining_unit   TEXT,
+                fill_price       TEXT,
+                updated_at       INTEGER NOT NULL
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_reminder_item_states_day ON reminder_item_states (chat_id, day)"
         };
         try (Statement st = conn.createStatement()) {
             for (String ddl : statements) {

@@ -97,10 +97,12 @@ class ReminderAndModelConfigTest {
             assertThat(svc.tick(t1447)).isTrue();
             assertThat(sent.get(2)).contains("较上次无变化").contains("未执行策略判断");
 
-            // 验证成交金额/剩余数量反馈解析与普通研究问题放行
+            // 验证成交金额/剩余数量反馈解析与普通研究问题放行（部分成交与待确认严格区分）
             var partial = ReminderControlPolicy.parseFeedback("部分成交5000元,剩余3000元");
-            assertThat(partial.mode()).isEqualTo("pending");
+            assertThat(partial.mode()).isEqualTo("partial");
             assertThat(partial.formatDetail()).contains("累计=5000元，剩余=3000元");
+            var pending = ReminderControlPolicy.parseFeedback("已下单待确认5000元");
+            assertThat(pending.mode()).isEqualTo("pending");
             assertThat(ReminderControlPolicy.isDirectControlReply("帮我分析纳指513100溢价率策略")).isFalse();
 
             // 验证未启用条件提醒与夜间风控默认不触发，启用后边沿触发且持续满足不重复催促
@@ -116,6 +118,56 @@ class ReminderAndModelConfigTest {
             assertThat(activeEngine.evaluateNightRisks(true, Map.of(), Map.of("NDX", -3.8, "GOLD", 1.0)))
                     .containsExactly("风险/市场剧烈波动/NDX");
             assertThat(activeEngine.evaluateNightRisks(true, Map.of(), Map.of("NDX", -4.1, "GOLD", 1.0))).isEmpty();
+        }
+    }
+
+    @Test
+    void failedSendOrStaleQuoteNeverOverwritesBaselineAndPerItemFeedbackIsIsolated() {
+        ZonedDateTime t1445 = ZonedDateTime.parse("2026-12-31T14:45:10+08:00");
+        ZonedDateTime t1446 = ZonedDateTime.parse("2026-12-31T14:46:10+08:00");
+        ZonedDateTime t1447 = ZonedDateTime.parse("2026-12-31T14:47:10+08:00");
+        AppCredentials creds = new AppCredentials("cli_a", "sec_b", "ou_owner", "oc_bound_chat");
+        AtomicReference<Boolean> shouldFailSend = new AtomicReference<>(false);
+        List<String> sent = new ArrayList<>();
+        FeishuSender sender = new FeishuSender((chatId, text) -> {
+            if (shouldFailSend.get()) {
+                throw new RuntimeException("simulated network timeout");
+            }
+            sent.add(text);
+        });
+        AtomicReference<Double> px = new AtomicReference<>(25.00);
+        AtomicReference<ZonedDateTime> quoteTs = new AtomicReference<>(t1445);
+        MarketObservationService.QuoteProvider quotes = () -> Map.of(
+                "600406", new MarketObservationService.Quote("600406", "国电南瑞", quoteTs.get(), px.get(), 0.40),
+                "512890", new MarketObservationService.Quote("512890", "红利低波", quoteTs.get(), 1.180, -0.10)
+        );
+        Clock fixedClock = Clock.fixed(Instant.from(t1446), ChinaTradingCalendar.SHANGHAI);
+
+        try (SqliteDatabase db = new SqliteDatabase(tempDir.resolve("baseline.db"))) {
+            ReminderStateStore store = new ReminderStateStore(db);
+            MarketObservationService svc = new MarketObservationService(creds, sender, store, true, fixedClock, quotes);
+            // 14:45 成功发送，基线为 25.00
+            assertThat(svc.tick(t1445)).isTrue();
+            // 14:46 价格涨至 25.50（+2%），但发送失败 -> 基线必须仍保持 25.00，不得被覆盖！
+            px.set(25.50);
+            quoteTs.set(t1446);
+            shouldFailSend.set(true);
+            assertThat(svc.tick(t1446)).isFalse();
+            // 14:47 恢复发送，仍为 25.50 -> 相对上次成功通知(25.00)仍应准确报告 +2.00% 变化！
+            shouldFailSend.set(false);
+            quoteTs.set(t1447);
+            assertThat(svc.tick(t1447)).isTrue();
+            assertThat(sent.getLast()).contains("+2.00%");
+
+            // 分标的反馈隔离：512890 部分成交（仍有余量）保持提醒，全部成交后仅停催 512890 而不影响 600406，且 LogSanitizer 脱敏 oc_sk_* 密钥
+            String itemReply = svc.handleTextControl("m_item_1", "oc_bound_chat", "512890部分成交5000元均价1.182剩余3000元");
+            assertThat(itemReply).contains("512890").contains("其他独立标的提醒不受影响");
+            assertThat(svc.isItemSuppressed("oc_bound_chat", LocalDate.of(2026, 12, 31), "512890")).isFalse();
+            svc.handleTextControl("m_item_2", "oc_bound_chat", "512890已成交");
+            assertThat(svc.isItemSuppressed("oc_bound_chat", LocalDate.of(2026, 12, 31), "512890")).isTrue();
+            assertThat(svc.isItemSuppressed("oc_bound_chat", LocalDate.of(2026, 12, 31), "600406")).isFalse();
+            assertThat(com.chinazhouwy.feishubot.monitor.LogSanitizer.redactSecrets("key=oc_sk_abcdef1234567890"))
+                    .doesNotContain("abcdef1234567890");
         }
     }
 
@@ -211,8 +263,54 @@ class ReminderAndModelConfigTest {
 
             // 反馈「已成交」后停止当日重复提醒。
             String done = svc2.handleTextControl("m_done", "oc_bound_chat", "已成交");
-            assertThat(done).contains("停止今日重复提醒");
+            assertThat(done).contains("停止该事项今日重复提醒");
             assertThat(svc2.tick(ZonedDateTime.parse("2026-12-31T14:47:10+08:00"))).isFalse();
+        }
+    }
+
+    @Test
+    void round3PerItemSuppressionAndPartialFillRemainingCalculationWorkEndToEnd() throws Exception {
+        Path dbFile = tempDir.resolve("per-item.db");
+        List<String> sent = new ArrayList<>();
+        AppCredentials creds = new AppCredentials("cli_test", "sec", "ou_owner", "oc_bound_chat");
+        FeishuSender sender = new FeishuSender((chatId, text) -> sent.add(chatId + "|" + text));
+        ZonedDateTime base = ZonedDateTime.parse("2026-12-31T14:45:10+08:00");
+        Clock fixedClock = Clock.fixed(base.toInstant(), ChinaTradingCalendar.SHANGHAI);
+        MarketObservationService.QuoteProvider quotes = () -> Map.of(
+                "600406", new MarketObservationService.Quote("600406", "国电南瑞", base, 25.00, 0.50),
+                "512890", new MarketObservationService.Quote("512890", "红利低波", base, 1.150, 0.20)
+        );
+        try (SqliteDatabase db = new SqliteDatabase(dbFile)) {
+            ReminderStateStore store = new ReminderStateStore(db);
+            MarketObservationService svc = new MarketObservationService(creds, sender, store, true, fixedClock, quotes);
+
+            // 部分成交：计划 5000 元，首次成交 2000 元 -> 剩余 3000 元，仍保持提醒！
+            String p1 = svc.handleTextControl("p1", "oc_bound_chat", "512890 部分成交 2000元 计划5000元");
+            assertThat(p1).contains("剩余=3000元").contains("保持后续提醒");
+            assertThat(svc.isItemSuppressed("oc_bound_chat", base.toLocalDate(), "512890")).isFalse();
+            assertThat(svc.tick(base)).isTrue();
+            assertThat(sent.getLast()).contains("红利低波").contains("部分成交余3000元").contains("国电南瑞");
+
+            // 二次部分成交 3000 元 -> 余量归零自动转为 done，仅停催 512890，600406 继续发送！
+            String p2 = svc.handleTextControl("p2", "oc_bound_chat", "512890 部分成交 3000元");
+            assertThat(p2).contains("停止该事项今日重复提醒");
+            assertThat(svc.isItemSuppressed("oc_bound_chat", base.toLocalDate(), "512890")).isTrue();
+            assertThat(svc.isItemSuppressed("oc_bound_chat", base.toLocalDate(), "600406")).isFalse();
+
+            // 14:46 tick：只报国电南瑞，不再催促红利低波
+            assertThat(svc.tick(ZonedDateTime.parse("2026-12-31T14:46:10+08:00"))).isTrue();
+            assertThat(sent.getLast()).contains("国电南瑞").doesNotContain("红利低波 1.150");
+
+            // 条件提醒过滤同样按标的隔离
+            var unsuppressed = svc.filterUnsuppressedConditions("oc_bound_chat", base.toLocalDate(),
+                    Map.of("512890", "cond:512890", "600406", "cond:600406"));
+            assertThat(unsuppressed).containsExactly("cond:600406");
+
+            // 600406 也标记已下单待确认（区别于已成交且禁止重复催促）后，两个核心事项均停催 -> 14:47 不再发送！
+            String pending = svc.handleTextControl("p3", "oc_bound_chat", "600406 已下单待确认");
+            assertThat(pending).contains("禁止重复下单提示");
+            assertThat(svc.tick(ZonedDateTime.parse("2026-12-31T14:47:10+08:00"))).isFalse();
+            assertThat(sent).hasSize(2);
         }
     }
 }

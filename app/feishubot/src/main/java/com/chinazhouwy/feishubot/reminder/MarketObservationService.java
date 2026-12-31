@@ -30,6 +30,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * 确定性交易日行情观察提醒服务（零模型调用、未获准买卖策略前仅展示观察行情与真实前后变化、不生成虚假买卖建议）。
@@ -65,6 +66,7 @@ public final class MarketObservationService {
     private final boolean enabled;
     private final Clock clock;
     private final QuoteProvider quoteProvider;
+    private final ReentrantLock dispatchLock = new ReentrantLock();
 
     @Autowired
     public MarketObservationService(
@@ -126,7 +128,9 @@ public final class MarketObservationService {
         tick(ZonedDateTime.now(clock));
     }
 
-    /** 单次时点评估（精确覆盖 09:00、10:00–14:30 每半小时、14:45–14:59 逐分钟；15:00 不补发）。 */
+    private static final List<String> FOCUS_SCOPES = List.of("600406", "512890");
+
+    /** 单次时点评估（先采集计算，再加锁二次复核全局与单事项最新反馈及幂等，仅发送成功且行情新鲜时才推进比较基线）。 */
     public boolean tick(ZonedDateTime now) {
         if (!enabled || credentials.boundChatId() == null) {
             return false;
@@ -138,36 +142,84 @@ public final class MarketObservationService {
         }
         LocalDate today = shanghai.toLocalDate();
         String chatId = credentials.boundChatId();
-        if (stateStore.isDelivered(today, slot)) {
-            return false;
-        }
-        Optional<ReminderStateStore.ControlRecord> latest = stateStore.latestControl(chatId, today);
-        if (latest.isPresent() && ReminderControlPolicy.suppressesRoutineReminders(latest.get().mode())) {
+        List<String> initialActiveScopes = activeFocusScopes(chatId, today);
+        if (stateStore.isDelivered(today, slot) || isGloballySuppressed(chatId, today) || initialActiveScopes.isEmpty()) {
             return false;
         }
 
+        // 先在锁外采集行情并对照上次“已成功通知”的基线生成正文（绝不在发送前覆写通知基线）。
+        ObservationDraft draft = buildObservationDraft(slot, shanghai, chatId, initialActiveScopes);
         String label = today.format(DAY_CN) + " · " + slot + "复核";
-        String bodyText = buildObservationBody(slot, shanghai, chatId);
         boolean interactive = ChinaTradingCalendar.usesInteractiveCard(slot);
         String idemUuid = UUID.nameUUIDFromBytes(
                 ("five-pools-" + today + "-" + slot).getBytes(StandardCharsets.UTF_8)).toString();
+
+        dispatchLock.lock();
         try {
+            // 发送前二次复核（包括队列重试前）：同时检查全局状态与所有单事项状态，若刚被反馈停催则中止或重绘正文。
+            List<String> activeNow = activeFocusScopes(chatId, today);
+            if (stateStore.isDelivered(today, slot) || isGloballySuppressed(chatId, today) || activeNow.isEmpty()) {
+                return false;
+            }
+            if (!activeNow.equals(initialActiveScopes)) {
+                draft = buildObservationDraft(slot, shanghai, chatId, activeNow);
+            }
             String messageId;
             if (interactive) {
-                String cardJson = buildObservationCardJson(label, bodyText, today);
+                String cardJson = buildObservationCardJson(label, draft.bodyText(), today);
                 messageId = sender.sendRawCard(chatId, cardJson, idemUuid);
             } else {
-                String plain = "行情观察 · 未启用买卖策略\n" + bodyText + "\n" + label + " · 回复「暂停」停催";
+                String plain = "行情观察 · 未启用买卖策略\n" + draft.bodyText() + "\n" + label + " · 回复「暂停」停催";
                 messageId = sender.sendPlainText(chatId, plain, idemUuid);
             }
             stateStore.recordDelivery(today, slot, label, messageId, chatId, interactive ? "interactive" : "text");
-            log.info("已发送交易日观察提醒 slot={} kind={} chatId={} msgId={}",
-                    slot, interactive ? "interactive" : "text", LogSanitizer.maskId(chatId), messageId);
+            // 仅在发送成功且行情新鲜时更新“已成功通知”的行情比较基线；发送失败或过期行情绝不污染基线。
+            if (draft.fresh() && draft.quotes() != null && !draft.quotes().isEmpty()) {
+                saveCurrentPrices(today, chatId, draft.quotes());
+            }
+            log.info("已发送交易日观察提醒 slot={} kind={} fresh={} activeScopes={} chatId={} msgId={}",
+                    slot, interactive ? "interactive" : "text", draft.fresh(), activeNow, LogSanitizer.maskId(chatId), messageId);
             return true;
         } catch (Exception e) {
-            log.warn("发送交易日观察提醒失败 slot={} err={}", slot, LogSanitizer.redactSecrets(e.getMessage()));
+            log.warn("发送交易日观察提醒失败（保留原比较基线不覆写） slot={} err={}",
+                    slot, LogSanitizer.redactSecrets(e.getMessage()));
             return false;
+        } finally {
+            dispatchLock.unlock();
         }
+    }
+
+    /** 对条件即时提醒做发送前单事项与全局状态双重核验（两件事并存时仅停对应事项）。 */
+    public List<String> filterUnsuppressedConditions(
+            String chatId, LocalDate day, Map<String, String> symbolToCondition) {
+        if (symbolToCondition == null || symbolToCondition.isEmpty() || isGloballySuppressed(chatId, day)) {
+            return List.of();
+        }
+        return symbolToCondition.entrySet().stream()
+                .filter(e -> !isItemSuppressed(chatId, day, e.getKey()))
+                .map(Map.Entry::getValue)
+                .toList();
+    }
+
+    private List<String> activeFocusScopes(String chatId, LocalDate day) {
+        return FOCUS_SCOPES.stream()
+                .filter(code -> !isItemSuppressed(chatId, day, code))
+                .toList();
+    }
+
+    private boolean isGloballySuppressed(String chatId, LocalDate day) {
+        Optional<ReminderStateStore.ControlRecord> latest = stateStore.latestControl(chatId, day);
+        return latest.isPresent() && ReminderControlPolicy.suppressesRoutineReminders(latest.get().mode());
+    }
+
+    /** 检查某独立标的今日是否已被反馈停止催促（全局暂停亦生效，但不因其他标的完成而停催）。 */
+    public boolean isItemSuppressed(String chatId, LocalDate day, String scope) {
+        if (isGloballySuppressed(chatId, day)) {
+            return true;
+        }
+        return stateStore.itemState(chatId, day, scope)
+                .map(s -> ReminderControlPolicy.suppressesRoutineReminders(s.mode()))
+                .orElse(false);
     }
 
     /** 处理飞书卡片按钮点击回调（card.action.trigger），严格校验本人 open_id、原会话、当日已登记卡片。 */
@@ -185,6 +237,8 @@ public final class MarketObservationService {
         }
         String control = String.valueOf(actionValue.get("control")).strip();
         String dayStr = String.valueOf(actionValue.getOrDefault("day", "")).strip();
+        String scope = String.valueOf(actionValue.getOrDefault("scope", ReminderControlPolicy.GLOBAL_SCOPE)).strip();
+        if (scope.isEmpty()) scope = ReminderControlPolicy.GLOBAL_SCOPE;
         LocalDate today = ZonedDateTime.now(clock).withZoneSameInstant(ChinaTradingCalendar.SHANGHAI).toLocalDate();
         if (!today.toString().equals(dayStr) || !ReminderControlPolicy.CARD_CONTROLS.contains(control)) {
             return new CardFeedbackResult("error", "请使用今天本人私聊中的有效提醒卡");
@@ -195,26 +249,50 @@ public final class MarketObservationService {
         String mode = ReminderControlPolicy.replyMode(control);
         String detail = formValue == null || formValue.isEmpty() ? null : formValue.toString();
         String key = "card:" + (eventId == null || eventId.isBlank() ? UUID.randomUUID() : eventId);
-        boolean fresh = stateStore.recordControl(key, openChatId, today, mode, control, detail);
-        if (!fresh) {
-            return new CardFeedbackResult("info", "已处理过本次反馈");
+        dispatchLock.lock();
+        try {
+            boolean fresh = stateStore.recordControl(key, openChatId, today, mode,
+                    ReminderControlPolicy.GLOBAL_SCOPE.equals(scope) ? control : (scope + " " + control), detail);
+            if (!fresh) {
+                return new CardFeedbackResult("info", "已处理过本次反馈");
+            }
+            if (!ReminderControlPolicy.GLOBAL_SCOPE.equals(scope)) {
+                ReminderControlPolicy.ParsedFeedback itemFb = new ReminderControlPolicy.ParsedFeedback(
+                        mode, scope, null, null, null, null, null);
+                stateStore.upsertItemState(openChatId, today, itemFb, control);
+            }
+        } finally {
+            dispatchLock.unlock();
         }
         String toast = switch (mode) {
             case "pause" -> "已暂停今日例行提醒，未修改持仓";
             case "remind" -> "已恢复今日例行提醒";
-            case "done", "pending" -> "已记录「" + control + "」并停止今日重复催促，未修改持仓";
+            case "done" -> "已记录「" + control + "」并停止该事项今日重复催促，未修改持仓";
+            case "partial" -> "已记录「部分成交」，保持后续提醒，可回复具体成交与剩余金额";
+            case "pending" -> "已记录「" + control + "」，已禁止重复下单提示并暂缓催促，未修改持仓";
             default -> "已记录反馈「" + control + "」，未修改持仓";
         };
         return new CardFeedbackResult("info", toast);
     }
 
-    /** 处理文字形式的提醒控制/反馈回复（零模型调用；支持金额/股数/份额与剩余数量记录）。 */
+    /** 处理文字形式的提醒控制/反馈回复（零模型调用；分标的反馈不影响其他标的，支持部分成交重算剩余量）。 */
     public String handleTextControl(String messageId, String chatId, String text) {
         LocalDate today = ZonedDateTime.now(clock).withZoneSameInstant(ChinaTradingCalendar.SHANGHAI).toLocalDate();
         ReminderControlPolicy.ParsedFeedback parsed = ReminderControlPolicy.parseFeedback(text);
         String key = "msg:" + (messageId == null || messageId.isBlank() ? UUID.randomUUID() : messageId);
-        stateStore.recordControl(key, chatId, today, parsed.mode(), text.strip(), parsed.formatDetail().orElse(null));
-        return ReminderControlPolicy.confirmationMessage(parsed, text);
+        ReminderControlPolicy.ParsedFeedback effective;
+        dispatchLock.lock();
+        try {
+            ReminderStateStore.ItemState prev = stateStore.itemState(chatId, today, parsed.scope()).orElse(null);
+            effective = ReminderControlPolicy.mergeWithPrevious(parsed, prev);
+            stateStore.upsertItemState(chatId, today, effective, text.strip());
+            if (ReminderControlPolicy.GLOBAL_SCOPE.equals(effective.scope())) {
+                stateStore.recordControl(key, chatId, today, effective.mode(), text.strip(), effective.formatDetail().orElse(null));
+            }
+        } finally {
+            dispatchLock.unlock();
+        }
+        return ReminderControlPolicy.confirmationMessage(effective, text);
     }
 
     /** 供 list_tasks 等只读工具汇总当日内置观察提醒状态与未启用模块声明。 */
@@ -235,7 +313,9 @@ public final class MarketObservationService {
                 conditionEngine.statusNote());
     }
 
-    String buildObservationBody(String slot, ZonedDateTime now, String chatId) {
+    private record ObservationDraft(String bodyText, boolean fresh, Map<String, Quote> quotes) {}
+
+    ObservationDraft buildObservationDraft(String slot, ZonedDateTime now, String chatId, List<String> activeScopes) {
         boolean midClose = ChinaTradingCalendar.isCloseSlot(slot) && !"14:45".equals(slot) && !"14:59".equals(slot);
         LocalDate today = now.toLocalDate();
         try {
@@ -246,13 +326,12 @@ public final class MarketObservationService {
                         return age >= -120 && age <= 180;
                     });
             Map<String, Double> prevPrices = loadPreviousPrices(today, chatId);
-            saveCurrentPrices(today, chatId, quotes);
 
             if (midClose) {
                 if (!fresh) {
-                    return "行情已延迟，暂不做观察对比与状态判断。";
+                    return new ObservationDraft("行情已延迟，暂不做观察对比与状态判断。", false, Map.of());
                 }
-                return formatMidCloseDiff(quotes, prevPrices);
+                return new ObservationDraft(formatMidCloseDiff(quotes, prevPrices, activeScopes), true, quotes);
             }
             StringBuilder sb = new StringBuilder();
             sb.append("**观察范围**　仅展示公开行情。未获准策略不触发交易提醒。\n");
@@ -262,32 +341,45 @@ public final class MarketObservationService {
                 sb.append("行情非实时，以下仅列最近报价。\n");
             }
             sb.append("**研究关注**　南瑞核对单股含费成本，红利低波核对指数估值。两项均不能只看涨跌。\n");
-            Quote nanrui = quotes.get("600406");
-            Quote dividend = quotes.get("512890");
-            if (nanrui != null && dividend != null) {
-                ZonedDateTime earliest = nanrui.timestamp().isBefore(dividend.timestamp())
-                        ? nanrui.timestamp() : dividend.timestamp();
-                sb.append(String.format(Locale.ROOT,
-                        "**参考行情**　国电南瑞 %.3f（%+.2f%%） · 红利低波 %.3f（%+.2f%%）  腾讯 %s",
-                        nanrui.price(), nanrui.changePct(), dividend.price(), dividend.changePct(),
-                        earliest.format(SHORT_TS)));
+            List<String> quoteParts = new java.util.ArrayList<>();
+            ZonedDateTime earliest = null;
+            for (String code : activeScopes) {
+                Quote q = quotes.get(code);
+                if (q == null) continue;
+                String part = String.format(Locale.ROOT, "%s %.3f（%+.2f%%）", q.name(), q.price(), q.changePct());
+                Optional<ReminderStateStore.ItemState> itemState = stateStore.itemState(chatId, today, code);
+                if (itemState.isPresent() && "partial".equals(itemState.get().mode()) && itemState.get().remainingAmount() != null) {
+                    part += " [部分成交余" + itemState.get().remainingAmount() + (itemState.get().remainingUnit() == null ? "" : itemState.get().remainingUnit()) + "]";
+                }
+                quoteParts.add(part);
+                if (earliest == null || q.timestamp().isBefore(earliest)) {
+                    earliest = q.timestamp();
+                }
+            }
+            if (!quoteParts.isEmpty() && earliest != null) {
+                sb.append("**参考行情**　").append(String.join(" · ", quoteParts))
+                        .append("  腾讯 ").append(earliest.format(SHORT_TS));
+            }
+            List<String> stoppedScopes = FOCUS_SCOPES.stream().filter(c -> !activeScopes.contains(c)).toList();
+            if (!stoppedScopes.isEmpty()) {
+                sb.append("\n（已按今日反馈停催：").append(String.join("、", stoppedScopes)).append("）");
             }
             if ("14:59".equals(slot)) {
                 sb.append("\n今天最后一次例行提醒。请以平台受理时间为准，无需赶单。");
-                return sb.toString().replace("**", "");
+                return new ObservationDraft(sb.toString().replace("**", ""), fresh, quotes);
             }
-            return sb.toString();
+            return new ObservationDraft(sb.toString(), fresh, quotes);
         } catch (Exception e) {
-            return "行情未核齐，请勿依据本条操作。（原因：" + e.getClass().getSimpleName() + "）";
+            return new ObservationDraft("行情未核齐，请勿依据本条操作。（原因：" + e.getClass().getSimpleName() + "）", false, Map.of());
         }
     }
 
     /** 尾盘逐分钟真实对比前后快照价格变化，绝不把「行情新鲜」误报为「策略状态未变」。 */
-    private static String formatMidCloseDiff(Map<String, Quote> current, Map<String, Double> previous) {
+    private static String formatMidCloseDiff(Map<String, Quote> current, Map<String, Double> previous, List<String> activeScopes) {
         StringBuilder sb = new StringBuilder("尾盘观察（未启用买卖策略，仅记录行情变化）：");
         boolean anyChanged = false;
         int shown = 0;
-        for (String code : List.of("600406", "512890")) {
+        for (String code : activeScopes) {
             Quote q = current.get(code);
             if (q == null) continue;
             if (shown++ > 0) sb.append(" · ");
@@ -309,7 +401,7 @@ public final class MarketObservationService {
                     q.name(), q.price(), q.changePct(), diffText));
         }
         if (!anyChanged && shown > 0) {
-            sb.append("｜观察标的报价较上次快照无变化（未执行策略判断）。");
+            sb.append("｜继续等（观察标的报价较上次快照无变化，未执行策略判断）。");
         }
         return sb.toString();
     }
