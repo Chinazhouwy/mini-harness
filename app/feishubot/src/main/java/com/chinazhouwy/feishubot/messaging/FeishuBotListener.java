@@ -1,6 +1,7 @@
 package com.chinazhouwy.feishubot.messaging;
 
 import com.chinazhouwy.feishubot.bot.AiReplyService;
+import com.chinazhouwy.feishubot.tool.QuantResearchTool;
 import com.chinazhouwy.feishubot.monitor.AgentEventStore;
 import com.chinazhouwy.feishubot.monitor.LogSanitizer;
 import com.chinazhouwy.feishubot.reminder.MarketObservationService;
@@ -203,18 +204,38 @@ public class FeishuBotListener {
             long start = System.nanoTime();
             var traceContext = aiReplyService.newContext(chatId, messageId);
             eventStore.appEvent(traceContext, "MESSAGE_RECEIVED", "START", "feishu", LogSanitizer.preview(text, 120));
-            String answer = aiReplyService.reply(chatId, text, traceContext);
+            boolean study = credentials.boundChatId() != null && isStudyRequest(text);
+            String answer;
+            if (study) {
+                eventStore.appEvent(traceContext, "TOOL_CALL_DETAIL", "START", "quant_study", "公开策略研究");
+                try {
+                    answer = QuantResearchTool.runStudy(text);
+                    eventStore.appEvent(traceContext, "TOOL_CALL_DETAIL", "SUCCESS", "quant_study", "回测已保存");
+                } catch (java.io.IOException e) {
+                    answer = "研究未完成，未换用其他策略。" + LogSanitizer.redactSecrets(e.getMessage());
+                    eventStore.appEvent(traceContext, "TOOL_CALL_DETAIL", "FAILED", "quant_study", answer);
+                }
+            } else {
+                answer = aiReplyService.reply(chatId, text, traceContext);
+            }
             long latencyMs = (System.nanoTime() - start) / 1_000_000;
             log.info("AI 回复完成 messageId={} chatId={} elapsedMs={} replyLen={}",
                     messageId, LogSanitizer.maskId(chatId), latencyMs, answer == null ? 0 : answer.length());
             sender.sendText(chatId, answer);
             eventStore.appEvent(traceContext, "MESSAGE_SENT", "OK", "feishu", LogSanitizer.preview(answer, 120));
-            if ("p2p".equals(message.getChatType())) {
+            if (!study && "p2p".equals(message.getChatType())) {
                 aiReplyService.recordCompletedReply(chatId, text, answer, traceContext);
             }
         } catch (Exception e) {
             log.error("处理飞书消息失败: {}", LogSanitizer.redactSecrets(e.getMessage()), e);
         }
+    }
+
+    static boolean isStudyRequest(String text) {
+        String request = text.strip();
+        return request.startsWith("自主研究") || request.startsWith("自定义回测")
+                || (request.contains("回测方案") && request.matches("(?s).*\\d{6}.*")
+                    && (request.contains("试试") || request.contains("帮我") || request.contains("执行")));
     }
 
     /** 处理飞书卡片按钮回调（card.action.trigger），返回 Toast 提示并将反馈持久化到 SQLite。 */

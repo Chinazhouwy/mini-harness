@@ -60,6 +60,15 @@ class FeishuGatewayAndQuantTest {
     Path tempDir;
 
     @Test
+    void genericStudyRoutingDoesNotRequireSpecificInstrument() {
+        assertThat(FeishuBotListener.isStudyRequest("你试试这个策略？双因子回测方案 513100")).isTrue();
+        assertThat(FeishuBotListener.isStudyRequest("自主研究 510300 上穿均线后买入")).isTrue();
+        assertThat(FeishuBotListener.isStudyRequest("自定义回测 518880，比较两组窗口")).isTrue();
+        assertThat(FeishuBotListener.isStudyRequest("513100 今天怎么样")).isFalse();
+        assertThat(FeishuBotListener.isStudyRequest("继续提醒")).isFalse();
+    }
+
+    @Test
     void dedupStoreClaimsExactlyOnceUnderVirtualThreadRace() throws Exception {
         try (SqliteDatabase db = new SqliteDatabase(tempDir.resolve("dedup.db"));
              var exec = Executors.newVirtualThreadPerTaskExecutor()) {

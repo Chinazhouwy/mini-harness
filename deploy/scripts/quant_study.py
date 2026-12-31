@@ -4,6 +4,7 @@ import csv
 import hashlib
 import io
 import itertools
+import keyword
 import json
 import math
 import os
@@ -52,11 +53,17 @@ def compile_signal(plan):
     if not isinstance(fields,dict) or not 1<=len(fields)<=4: raise ValueError('因子定义不完整')
     lines=['def signal(prices,index,price,nav,window):']
     for key,expr in fields.items():
-        if not re.fullmatch('[a-z][a-z_0-9]{0,28}',key) or key in names|FUNCS|{'nav','index'}:
+        if keyword.iskeyword(key) or not re.fullmatch('[a-z][a-z_0-9]{0,28}',key) or key in names|FUNCS|{'nav','index'}:
             raise ValueError('因子名无效')
         lines.append('    '+key+' = '+check_expr(expr,names))
         names.add(key)
+    if plan['series'] and not any(re.search(r'\bindex\b',expr) for expr in fields.values()):
+        raise ValueError('外部序列未使用')
+    if plan['nav_lag'] and not any(re.search(r'\bnav\b',expr) for expr in fields.values()):
+        raise ValueError('净值未使用')
     buy=check_expr(plan['buy'],set(fields))
+    if not all(re.search(r'\b'+k+r'\b',buy) for k in fields):
+        raise ValueError('因子未进入买入条件')
     if not isinstance(ast.parse(buy,mode='eval').body,(ast.Compare,ast.BoolOp)):
         raise ValueError('必须有买入比较条件')
     lines.append('    return {'+', '.join(repr(k)+': '+k for k in fields)+'}, '+buy)
@@ -154,9 +161,10 @@ def study(text):
         raise ValueError('请仅发脱敏公开策略，最多3000字')
     messages=[dict(role='system',content=PROMPT),dict(role='user',content=text)]
     for attempt in range(2):
-        raw=call_llm(messages,load_config(),temperature=0,max_tokens=2000)
+        raw=call_llm(messages,load_config(),temperature=0,max_tokens=7500)
         try:
             plan=json.loads(strip_fence(raw))
+            if not isinstance(plan,dict): raise ValueError('必须返回对象')
             if plan.get('unsupported'): raise RuntimeError('无法完整表达：'+str(plan['unsupported'])[:150])
             cases=variants(plan)
             if any(sym not in text for sym in plan['symbols']): raise ValueError('只允许原文中明确给出的ETF代码')

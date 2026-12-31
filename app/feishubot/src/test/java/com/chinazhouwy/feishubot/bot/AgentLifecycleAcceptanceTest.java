@@ -316,7 +316,7 @@ class AgentLifecycleAcceptanceTest {
             // 聊天入口应暴露 schedule_task / stop_task / quant_backtest / 服务器感知、离线沙箱与受信任落库工具。
             assertThat(model.calls.get(0).toolNames()).contains(
                     "schedule_task", "stop_task", "list_tasks",
-                    "quant_backtest", "quant_strategies",
+                    "quant_backtest", "quant_strategies", "quant_study",
                     "server_status", "quant_data_catalog", "quant_python_sandbox", "quant_save_research");
 
             // 触发定时执行。
@@ -325,7 +325,7 @@ class AgentLifecycleAcceptanceTest {
             // 定时入口禁止暴露 schedule_task、stop_task、quant_backtest 与服务器/沙箱/落库工具。
             assertThat(scheduledCall.toolNames()).doesNotContain(
                     "schedule_task", "stop_task", "list_tasks",
-                    "quant_backtest", "quant_strategies",
+                    "quant_backtest", "quant_strategies", "quant_study",
                     "server_status", "quant_data_catalog", "quant_python_sandbox", "quant_save_research");
             assertThat(scheduledCall.systemText()).contains("OWNER_PREF");
             // 定时执行历史按任务隔离，且结果准确投递回 chat_owner。

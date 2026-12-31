@@ -59,6 +59,7 @@ def simulate(p):
             if not k or (t-dates[k-1]).days>6: missing+=1; continue
             ref=points[:k]; stamps.append('指数'+str(dates[k-1].date()))
         if p['lag']:
+            if i<p["lag"]: missing+=1; continue
             nd=sessions[i-p['lag']]
             if nd not in nav.index: missing+=1; continue
             unit=float(nav.at[nd,'unit'])
@@ -71,6 +72,7 @@ def simulate(p):
         if i-last<p['cooldown']: continue
         metrics,buy=signal(history,ref,price,unit,p['window'])
         if not all(math.isfinite(v) for v in metrics.values()): continue
+        if type(buy).__name__ not in ('bool','bool_'): raise ValueError('expected boolean signal')
         if not buy: continue
         last=i
         orders.append([str(t.date()),str(sessions[j].date()),{k:round(v,6) for k,v in metrics.items()},' '.join(stamps)])

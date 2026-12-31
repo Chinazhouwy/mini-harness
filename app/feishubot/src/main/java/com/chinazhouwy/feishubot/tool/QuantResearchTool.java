@@ -87,6 +87,44 @@ public final class QuantResearchTool {
         }
     }
 
+    @Tool(name = "quant_study", description = "自定义ETF研究：公开策略原文、外部指数历史、净值、因子组合，自动生成Python信号并隔离回放。只支持固定预算买入持有，不可用内置策略替换。")
+    public ToolResultBlock study(@ToolParam(name = "idea", description = "仅公开假设，含六位ETF代码，勿含个人数据") String idea) {
+        try {
+            return ToolResultBlock.success(runStudy(idea));
+        } catch (IOException e) {
+            return ToolResultBlock.error("自主研究未完成：" + e.getMessage());
+        }
+    }
+
+    public static String runStudy(String idea) throws IOException {
+        var data = UnixJsonClient.call(Path.of("/run/quant-study.sock"), Map.of("idea", idea));
+        if (!data.path("ok").asBoolean()) throw new IOException(data.path("error").asText("无有效结果"));
+        var plan = data.path("plan");
+        var rows = data.path("results");
+        if (!rows.isArray() || rows.isEmpty()) throw new IOException("没有有效的研究记录");
+        StringBuilder text = new StringBuilder("**自主研究 · 历史模拟，不参与排名**\n");
+        text.append(rows.get(0).path("start").asText()).append(" 至 ").append(rows.get(0).path("end").asText())
+                .append("，每组 ").append(plan.path("capital").asInt()).append(" 元，冷却 ")
+                .append(plan.path("cooldown").asInt()).append(" 个交易日，次一可交易日开盘买入。\n");
+        if (!plan.path("series").asText().isEmpty()) {
+            text.append("FRED ").append(plan.path("series").asText()).append(" 使用境内收盘前已结束的美股交易日。\n");
+        }
+        if (plan.path("nav_lag").asInt() > 0) {
+            text.append("**净值披露时间未核实**，T−").append(plan.path("nav_lag").asInt())
+                    .append(" 按境内交易日取值，不能据此确认当时可交易。\n");
+        }
+        for (var row : rows) {
+            var st = row.path("strategy");
+            text.append("\n**").append(row.path("name").asText()).append("**\n")
+                    .append(st.path("trades").asInt()).append(" 笔 · 收益 ").append(formatPct(st.path("gain")))
+                    .append(" · 持有 ").append(formatPct(row.path("hold").path("gain")))
+                    .append(" · 年化 ").append(formatPct(st.path("cagr")))
+                    .append(" · 最大回撤 ").append(formatPct(st.path("drawdown")))
+                    .append("\n编号 ").append(row.path("id").asText()).append("\n");
+        }
+        return text.append("\n原工作台 → 策略管理 → 规则与来源，查看代码和逐笔明细。").toString();
+    }
+
     @Tool(name = "quant_backtest", readOnly = true,
             description = "对公开 ETF（红利低波512890、上证红利510880、沪深300ETF510300、黄金ETF518880）"
                     + "执行确定性历史回测（hold/trend/cross/grid），返回实验编号、是否新鲜执行、数据截止日、参数、回测区间、成本、风险与同本金持有对比。仅研究回测，不涉及真实账户或交易。")

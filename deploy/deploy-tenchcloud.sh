@@ -55,6 +55,7 @@ mkdir -p "$BK/units" "$BK/research-panel" "$BK/research-v1"
 
 UNITS=(
   miniharness-feishubot.service
+  quant-study.socket quant-study@.service
   quant-inspect.socket quant-inspect@.service
   quant-sandbox.socket quant-sandbox@.service
   quant-research-save.socket quant-research-save@.service
@@ -89,9 +90,9 @@ REMOTE_BACKUP
 
 echo "[3/6] 上传新版 JAR、隔离脚本、systemd 单元及 my-quant 四份研究/管理页文件 ..."
 scp "$JAR" "$HOST:/opt/miniharness-feishubot-staging/${RELEASE_ID}/feishubot-0.1.0.jar"
-scp "$SCRIPT_DIR/scripts/quant_inspect.py" "$SCRIPT_DIR/scripts/quant_sandbox.py" "$SCRIPT_DIR/scripts/quant_research_save.py" \
+scp "$SCRIPT_DIR/scripts/quant_study.py" "$SCRIPT_DIR/scripts/study_runner.py" "$SCRIPT_DIR/scripts/quant_inspect.py" "$SCRIPT_DIR/scripts/quant_sandbox.py" "$SCRIPT_DIR/scripts/quant_research_save.py" \
   "$HOST:/opt/miniharness-feishubot-staging/${RELEASE_ID}/scripts/"
-scp "$SCRIPT_DIR/miniharness-feishubot.service" \
+scp "$SCRIPT_DIR/quant-study.socket" "$SCRIPT_DIR/quant-study@.service" "$SCRIPT_DIR/miniharness-feishubot.service" \
   "$SCRIPT_DIR/quant-inspect.socket" "$SCRIPT_DIR/quant-inspect@.service" \
   "$SCRIPT_DIR/quant-sandbox.socket" "$SCRIPT_DIR/quant-sandbox@.service" \
   "$SCRIPT_DIR/quant-research-save.socket" "$SCRIPT_DIR/quant-research-save@.service" \
@@ -119,7 +120,7 @@ mkdir -p "$REL/scripts"
 cp "$STAGE/scripts/"*.py "$REL/scripts/"
 chmod 0555 "$REL/scripts/"*.py
 "$PY_VENV" -m py_compile \
-  "$REL/scripts/quant_inspect.py" \
+  "$REL/scripts/quant_study.py" "$REL/scripts/study_runner.py" "$REL/scripts/quant_inspect.py" \
   "$REL/scripts/quant_sandbox.py" \
   "$REL/scripts/quant_research_save.py" \
   "$STAGE/myquant/control.py" \
@@ -228,13 +229,14 @@ install -m 0644 "$STAGE/myquant/chat_agent.py" /opt/quantlab/research-v1/researc
 # 安装并启动 systemd 单元
 cp "$STAGE/units/"* /etc/systemd/system/
 systemctl daemon-reload
-systemctl enable --now quant-inspect.socket quant-sandbox.socket quant-research-save.socket
+systemctl enable --now quant-study.socket quant-inspect.socket quant-sandbox.socket quant-research-save.socket
 systemctl enable --now miniharness-feishubot.service
 
 # 按本次新实例 InvocationID 执行严格健康检查
 OK=0
 for _ in $(seq 1 25); do
   if systemctl is-active --quiet miniharness-feishubot.service \
+     && systemctl is-active --quiet quant-study.socket \
      && systemctl is-active --quiet quant-inspect.socket \
      && systemctl is-active --quiet quant-sandbox.socket \
      && systemctl is-active --quiet quant-research-save.socket \
@@ -329,4 +331,4 @@ echo "健康检查全部通过！PID=${NEW_PID} InvocationID=${NEW_INV} Release=
 REMOTE_SWITCH
 
 echo "[6/6] 打印线上运行状态与内存占用 ..."
-ssh -o BatchMode=yes "$HOST" "systemctl show quant-inspect.socket quant-sandbox.socket quant-research-save.socket miniharness-feishubot.service -p Id -p ActiveState -p MemoryCurrent"
+ssh -o BatchMode=yes "$HOST" "systemctl show quant-study.socket quant-inspect.socket quant-sandbox.socket quant-research-save.socket miniharness-feishubot.service -p Id -p ActiveState -p MemoryCurrent"
