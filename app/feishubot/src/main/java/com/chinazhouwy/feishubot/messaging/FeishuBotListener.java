@@ -17,6 +17,7 @@ import com.lark.oapi.event.cardcallback.model.P2CardActionTriggerResponse;
 import com.lark.oapi.service.im.ImService;
 import com.lark.oapi.service.im.v1.model.EventMessage;
 import com.lark.oapi.service.im.v1.model.EventSender;
+import com.lark.oapi.service.im.v1.model.P2ChatAccessEventBotP2pChatEnteredV1;
 import com.lark.oapi.service.im.v1.model.P2MessageReadV1;
 import com.lark.oapi.service.im.v1.model.P2MessageReceiveV1;
 import com.lark.oapi.service.im.v1.model.UserId;
@@ -88,6 +89,12 @@ public class FeishuBotListener {
                     @Override
                     public void handle(P2MessageReceiveV1 event) {
                         workers.submit(() -> handleMessage(event));
+                    }
+                })
+                .onP2ChatAccessEventBotP2pChatEnteredV1(new ImService.P2ChatAccessEventBotP2pChatEnteredV1Handler() {
+                    @Override
+                    public void handle(P2ChatAccessEventBotP2pChatEnteredV1 event) {
+                        // 打开会话不代表发送消息，不触发模型、提醒或回测。
                     }
                 })
                 .onP2MessageReadV1(new ImService.P2MessageReadV1Handler() {

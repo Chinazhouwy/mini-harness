@@ -176,6 +176,18 @@ public final class QuantResearchTool {
             int count = Math.min(ideas.size(), 8);
             for (int i = 0; i < count; i++) {
                 JsonNode idea = ideas.get(i);
+                out.append("编号 ").append(idea.path("run_id").asText(idea.path("id").asText("-")));
+                if ("failed".equals(idea.path("run_status").asText())) {
+                    out.append(" · 实验失败，无法比较收益：").append(idea.path("failure_reason").asText()).append("\n");
+                    continue;
+                }
+                if (idea.path("is_proxy_diagnostic").asBoolean()) {
+                    out.append(" · 净值代理，非真实指数溢价，不排名");
+                } else if (!idea.path("scorable").asBoolean()) {
+                    out.append(" · 未计分");
+                }
+                if (idea.path("data_stale").asBoolean()) out.append(" · 行情滞后");
+                out.append("\n");
                 JsonNode s = idea.path("strategy");
                 JsonNode h = idea.path("hold");
                 out.append("- **").append(idea.path("title").asText("-")).append("**（")
@@ -242,13 +254,13 @@ public final class QuantResearchTool {
             String cost = formatMoney(st.path("costs"));
             String buyHold = formatPct(hd.path("gain")) + "（期末 " + formatMoney(hd.path("final")) + "，最大回撤 " + formatPct(hd.path("drawdown")) + "）";
             String logic = data.path("logic").asText("");
-            boolean freshExec = data.path("executed_fresh").asBoolean(true);
+            boolean freshExec = data.path("executed_fresh").asBoolean(false);
             boolean cacheReused = data.path("cache_reused").asBoolean(false);
             String dataEnd = data.path("data_end").asText(data.path("end").asText("-"));
             boolean dataStale = data.path("data_stale").asBoolean(false);
             String meta = String.format(Locale.ROOT,
                     "执行方式=%s｜缓存复用=%s｜数据截止=%s%s。",
-                    freshExec ? "本次重新计算" : "命中同请求缓存",
+                    cacheReused ? "命中同请求缓存" : freshExec ? "本次重新计算" : "来源未验证",
                     cacheReused ? "是" : "否",
                     dataEnd,
                     dataStale ? "（注意：行情已滞后）" : "");
