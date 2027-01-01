@@ -1,6 +1,6 @@
 # R-005 · 任务主备模型
 
-面向飞书机器人拥有者。一个任务沿用一对模型，不需要在对话里指定模型。模型不能修改路由、选择其他供应商或提升工具权限。2027-01-01 本地实现，云端未更新。
+面向飞书机器人拥有者。一个任务沿用一对模型，不需要在对话里指定模型。模型不能修改路由、选择其他供应商或提升工具权限。2027-01-01 已在腾讯云发布，版本 d1f418d / f808a02。
 
 ## 选择顺序
 
@@ -35,7 +35,7 @@ AgentScope Java 2.1.0-beta2。AiReplyService 通过 Reactor Context 把回合状
 
 ## 核验与发布边界
 
-本地 Maven 在 app/feishubot 下执行 clean verify。Python 分别在 deploy/scripts 和 my-quant 工作树执行 unittest discover。重点覆盖同一会话切换、跨任务隔离、HTTP 429、首包后失败、工具只创建一次、落库模型名和两边失败。真实云端服务入口仍为旧版本，已用单独的无敏感数据请求验证 Go 两个模型可返回内容。真实飞书故障切换未验收。发布时需一起更新 Java、my-quant 的 research/chat_agent.py 和 deploy/scripts/quant_study.py，避免参数版本不一致。
+本地 Maven 在 app/feishubot 下执行 clean verify。Python 分别在 deploy/scripts 和 my-quant 工作树执行 unittest discover。重点覆盖同一会话切换、跨任务隔离、HTTP 429、首包后失败、工具只创建一次、落库模型名和两边失败。腾讯云新进程已连接飞书。独立进程验证 QUANT 和 STUDY 主模型成功，并模拟主模型 429 后请求实际备用模型成功。未在本人飞书会话注入故障。发布时需一起更新 Java、my-quant 的 research/chat_agent.py 和 deploy/scripts/quant_study.py，避免参数版本不一致。
 
 复盘问题：为什么不在整个 Agent 外层重试？工具可能已经写入定时任务。重试边界越过工具会造成重复副作用。
 
