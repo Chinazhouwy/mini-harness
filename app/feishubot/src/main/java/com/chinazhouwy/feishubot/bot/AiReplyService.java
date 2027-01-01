@@ -1,6 +1,7 @@
 package com.chinazhouwy.feishubot.bot;
 
 import com.chinazhouwy.feishubot.messaging.FeishuSender;
+import com.chinazhouwy.feishubot.tool.FinanceWebTools;
 import com.chinazhouwy.feishubot.monitor.AgentEventStore;
 import com.chinazhouwy.feishubot.monitor.LogSanitizer;
 import com.chinazhouwy.feishubot.schedule.BotTaskScheduler;
@@ -159,6 +160,8 @@ public class AiReplyService implements AutoCloseable {
                 bot.id(), entryKind, LogSanitizer.maskId(sessionId), userText == null ? 0 : userText.length());
         ReActAgent agent = agentFactory.agentFor(bot, entryKind);
         try {
+            var sources = new FinanceWebTools.Sources();
+            context.put(FinanceWebTools.Sources.class, sources);
             String answer = agent.streamEvents(userText, context)
                     .doOnNext(event -> eventStore.agentEvent(context, event))
                     .filter(AgentResultEvent.class::isInstance)
@@ -166,7 +169,7 @@ public class AiReplyService implements AutoCloseable {
                     .filter(result -> result != null && result.getTextContent() != null)
                     .map(result -> result.getTextContent())
                     .blockLast(REPLY_TIMEOUT);
-            String text = answer == null || answer.isBlank() ? "（模型返回了空回复）" : answer;
+            String text = answer == null || answer.isBlank() ? "（模型返回了空回复）" : sources.appendTo(answer);
             eventStore.appEvent(context, "AGENT_REPLY", "OK", bot.name(), LogSanitizer.preview(text, 120));
             log.info("Agent 回合完成 bot={} entry={} sessionId={} replyLen={}",
                     bot.id(), entryKind, LogSanitizer.maskId(sessionId), text.length());

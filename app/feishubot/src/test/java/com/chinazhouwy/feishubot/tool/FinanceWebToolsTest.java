@@ -20,11 +20,21 @@ class FinanceWebToolsTest {
         }
     }
 
+    @Test void onlyAppendMissingLinksInCurrentTurn() {
+        var sources = new FinanceWebTools.Sources();
+        String url = "https://finance.eastmoney.com/a/202612193959727055.html";
+        sources.record(url);
+        sources.record(url);
+        assertThat(sources.appendTo("定义")).containsOnlyOnce(url);
+        assertThat(sources.appendTo(url)).isEqualTo(url);
+        assertThat(new FinanceWebTools.Sources().appendTo("下一轮")).isEqualTo("下一轮");
+    }
+
     @Test void rejectsOffsiteUrlsAndPrivateIdentifiersBeforeNetwork() {
         var tools = new FinanceWebTools();
         for (var url : new String[]{"http://localhost","https://finance.eastmoney.com/a/202612193959727055.html?x=1",
                 "https://finance.eastmoney.com.example.org/a/202612193959727055.html"}) {
-            assertThat(tools.fetch(url,null).getOutput().toString()).contains("仅限");
+            assertThat(tools.fetch(null,url,null).getOutput().toString()).contains("仅限");
         }
         assertThat(tools.search("13800000000",null).getOutput().toString()).contains("只允许");
     }
