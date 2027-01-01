@@ -4,6 +4,7 @@ import com.chinazhouwy.feishubot.monitor.AgentEventStore;
 import com.chinazhouwy.feishubot.monitor.ModelRequestLogMiddleware;
 import com.chinazhouwy.feishubot.schedule.ScheduleTaskTool;
 import com.chinazhouwy.feishubot.tool.DeepSeekWebTools;
+import com.chinazhouwy.feishubot.tool.FinanceWebTools;
 import com.chinazhouwy.feishubot.tool.FeishuTools;
 import com.chinazhouwy.feishubot.tool.QuantResearchTool;
 import com.chinazhouwy.feishubot.tool.ServerSandboxTools;
@@ -116,6 +117,8 @@ public class AgentFactory implements AutoCloseable {
         toolkit.registerTool(tools);
         if (webTools != null && webTools.isEnabled()) {
             toolkit.registerTool(webTools);
+        } else {
+            toolkit.registerTool(new FinanceWebTools());
         }
         toolkit.registerAgentTool(tools.createSubAgentTool(model, stateStore, webTools, eventStore));
         // 仅聊天入口开放定时任务管理、量化研究与服务器沙箱工具，定时执行入口在结构层面彻底隔离。

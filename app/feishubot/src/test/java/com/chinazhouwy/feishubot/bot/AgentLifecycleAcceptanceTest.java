@@ -315,6 +315,7 @@ class AgentLifecycleAcceptanceTest {
 
             // 聊天入口应暴露 schedule_task / stop_task / quant_backtest / 服务器感知、离线沙箱与受信任落库工具。
             assertThat(model.calls.get(0).toolNames()).contains(
+                    "web_search", "web_fetch",
                     "schedule_task", "stop_task", "list_tasks",
                     "quant_backtest", "quant_strategies", "quant_study",
                     "server_status", "quant_data_catalog", "quant_python_sandbox", "quant_save_research");
