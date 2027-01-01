@@ -117,6 +117,7 @@ public class AiReplyService implements AutoCloseable {
     public void runScheduled(SchedTask task) {
         String taskSessionId = task.botId() + ":task:" + task.taskId();
         RuntimeContext context = eventStore.newContext(taskSessionId, null);
+        context.put(SchedTask.class, task);
         context.put(ChatTarget.class, new ChatTarget(task.botId(), task.chatId()));
         eventStore.appEvent(context, "SCHEDULED_TASK", "START", task.taskId(), LogSanitizer.preview(task.instruction(), 120));
         switch (turnCoordinator.acquire(taskSessionId)) {
@@ -162,12 +163,16 @@ public class AiReplyService implements AutoCloseable {
         try {
             var sources = new FinanceWebTools.Sources();
             context.put(FinanceWebTools.Sources.class, sources);
+            SchedTask scheduled = context.get(SchedTask.class);
+            var turn = new TaskModel.Turn(scheduled == null ? "" : scheduled.taskId(),
+                    java.util.concurrent.ConcurrentHashMap.newKeySet());
             String answer = agent.streamEvents(userText, context)
                     .doOnNext(event -> eventStore.agentEvent(context, event))
                     .filter(AgentResultEvent.class::isInstance)
                     .map(event -> ((AgentResultEvent) event).getResult())
                     .filter(result -> result != null && result.getTextContent() != null)
                     .map(result -> result.getTextContent())
+                    .contextWrite(ctx -> ctx.put(TaskModel.Turn.class, turn))
                     .blockLast(REPLY_TIMEOUT);
             String text = answer == null || answer.isBlank() ? "（模型返回了空回复）" : sources.appendTo(answer);
             eventStore.appEvent(context, "AGENT_REPLY", "OK", bot.name(), LogSanitizer.preview(text, 120));

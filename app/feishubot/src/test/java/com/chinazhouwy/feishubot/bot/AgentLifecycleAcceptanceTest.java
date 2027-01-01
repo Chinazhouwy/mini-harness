@@ -479,4 +479,27 @@ class AgentLifecycleAcceptanceTest {
             db.close();
         }
     }
+
+    @Test
+    void backupContinuesAfterToolAndNextTurnStartsOnPrimary() throws Exception {
+        var primary = new StubModel((messages, tools) -> Flux.error(new java.util.concurrent.TimeoutException()));
+        var step = new AtomicInteger();
+        var backup = new StubModel((messages, tools) -> step.incrementAndGet() == 1
+                ? toolCallResponse("fallback-schedule", "schedule_task",
+                    Map.of("cron", "0 0 9 * * *", "instruction", "模拟复盘"))
+                : textResponse("已处理"));
+        var model = new TaskModel(com.chinazhouwy.feishubot.config.ModelConfig.Task.CHAT,
+                primary, backup, Duration.ofSeconds(2));
+        try (var env = newEnv(model, null, 4, Duration.ofSeconds(10))) {
+            var service = env.replyService();
+            assertThat(service.reply("chat_owner", "九点复盘", service.newContext("chat_owner", "test1")))
+                    .contains("已处理");
+            assertThat(env.scheduler().list()).hasSize(1);
+            assertThat(primary.calls).hasSize(1);
+            assertThat(backup.calls).hasSize(2);
+            service.reply("chat_owner", "收到", service.newContext("chat_owner", "test2"));
+            assertThat(primary.calls).hasSize(2);
+            assertThat(env.scheduler().list()).hasSize(1);
+        }
+    }
 }

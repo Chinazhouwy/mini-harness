@@ -58,6 +58,11 @@ public class MemoryEvolution {
     private final ObjectMapper mapper = new ObjectMapper();
     private final AtomicBoolean legacyMigrated = new AtomicBoolean(false);
 
+    @org.springframework.beans.factory.annotation.Autowired
+    MemoryEvolution(AgentWorkspace workspace, AgentEventStore eventStore, SqliteDatabase db, AiConfig.TaskModels models) {
+        this(workspace, eventStore, db, models.memory());
+    }
+
     public MemoryEvolution(AgentWorkspace workspace, AgentEventStore eventStore, SqliteDatabase db, Model model) {
         this.workspace = workspace;
         this.eventStore = eventStore;

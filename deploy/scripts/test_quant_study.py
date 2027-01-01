@@ -23,8 +23,20 @@ class StudyTests(unittest.TestCase):
                factors={'z':'price / low(prices, window)'},buy='z > 1.1')
         with patch.object(q,'call',side_effect=ValueError('sandbox failure')) as call:
             with self.assertRaisesRegex(ValueError,'sandbox failure'):
-                q.run_case(p,q.compile_signal(p),'','sh510300',60,1,0)
+                q.run_case(p,q.compile_signal(p),'','sh510300',60,1,0,'mock')
             self.assertEqual(call.call_count,1)
             self.assertEqual(call.call_args.args[0],'sandbox')
             code = call.call_args.args[1]['code']
             self.assertEqual(code, code.strip())
+
+    def test_save_receives_actual_model(self):
+        p=dict(series='',nav_lag=0,capital=10000,years=3,start='',end='',cooldown=5,
+               factors={'z':'price / low(prices, window)'},buy='z > 1.1')
+        run=dict(stdout='{"orders":[],"start":"2025-01-01","end":"2025-12-31","skipped":0}',
+                 code_sha256='test')
+        save=dict(scorable=False,alert_authorized=False,run_id='mock',strategy={},hold={})
+        with patch.object(q,'call',side_effect=[run,save]) as call:
+            q.run_case(p,q.compile_signal(p),'','sh510300',60,1,0,'spare')
+            self.assertEqual(call.call_count,2)
+            self.assertEqual(call.call_args.args[0],'research-save')
+            self.assertEqual(call.call_args.args[1]['model'],'spare')

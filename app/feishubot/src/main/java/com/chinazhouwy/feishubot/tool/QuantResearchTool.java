@@ -418,7 +418,8 @@ public final class QuantResearchTool {
     private static BacktestOutcome invokeLocalPython(Path pythonBin, Path workdir, String id, String idea)
             throws IOException, InterruptedException {
         ModelConfig cfg = ModelConfig.quantResearch();
-        JsonNode rule = QuantResearch.interpret(idea, cfg);
+        var interpretation = QuantResearch.interpret(idea, cfg);
+        JsonNode rule = interpretation.rule();
         if (rule.path("unsupported").asBoolean(false)) {
             return new BacktestOutcome.Unsupported("仅支持 4 只公开 ETF 与 hold/trend/cross/grid 四种策略，不支持择股/杠杆/实盘条件。");
         }
@@ -428,7 +429,7 @@ public final class QuantResearchTool {
         pb.environment().keySet().removeIf(k -> k.startsWith("ARENA_LLM_") || k.startsWith("MINIHARNESS_"));
         Process proc = pb.start();
         try (var stdin = proc.getOutputStream()) {
-            JSON.writeValue(stdin, Map.of("rule", rule, "model", cfg.model(), "id", id));
+            JSON.writeValue(stdin, Map.of("rule", rule, "model", interpretation.model(), "id", id));
         }
         String output = new String(proc.getInputStream().readAllBytes(), StandardCharsets.UTF_8).strip();
         boolean finished = proc.waitFor(45, TimeUnit.SECONDS);

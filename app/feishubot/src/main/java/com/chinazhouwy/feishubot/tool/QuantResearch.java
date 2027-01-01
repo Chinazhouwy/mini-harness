@@ -6,6 +6,8 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 
 import java.io.IOException;
 import java.net.URI;
+import java.net.ConnectException;
+import java.net.http.HttpTimeoutException;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -31,13 +33,43 @@ public final class QuantResearch {
         举例 60%底仓填60，3%格距填300，一万元填10000。请只输出JSON。
         """;
 
-    public static JsonNode interpret(String idea, ModelConfig cfg) throws IOException, InterruptedException {
-        if (cfg == null || !cfg.isOpenCodeGo()) {
-            throw new IllegalStateException("QuantResearch 仅允许使用经确认的 OpenCode Go 模型配置");
+    public record Interpretation(JsonNode rule, String model) {}
+
+    public static Interpretation interpret(String idea, ModelConfig cfg) throws IOException, InterruptedException {
+        return interpret(idea, cfg, HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(8))
+                .followRedirects(HttpClient.Redirect.NEVER).build());
+    }
+
+    static Interpretation interpret(String idea, ModelConfig cfg, HttpClient client)
+            throws IOException, InterruptedException {
+        var route = cfg.route(ModelConfig.Task.QUANT);
+        HttpResponse<String> response;
+        try {
+            response = request(idea, cfg, client, route.primary());
+        } catch (HttpTimeoutException | ConnectException e) {
+            return fallback(idea, cfg, client, route, e.getClass().getSimpleName());
         }
-        var payload = Map.of("model", cfg.model(), "stream", false, "temperature", 0,
-                "max_tokens", 1200, "messages", List.of(Map.of("role","system","content",RULES),
-                        Map.of("role","user","content",idea)));
+        int status = response.statusCode();
+        if (status == 408 || status == 429 || (status >= 500 && status < 600)) {
+            return fallback(idea, cfg, client, route, "HTTP " + status);
+        }
+        return new Interpretation(parse(response), route.primary().id());
+    }
+
+    private static Interpretation fallback(String idea, ModelConfig cfg, HttpClient client,
+                                           ModelConfig.Route route, String reason)
+            throws IOException, InterruptedException {
+        System.getLogger(QuantResearch.class.getName()).log(System.Logger.Level.WARNING,
+                "model_failover task=QUANT primary={0} backup={1} cause={2}", route.primary(), route.backup(), reason);
+        return new Interpretation(parse(request(idea, cfg, client, route.backup())), route.backup().id());
+    }
+
+    private static HttpResponse<String> request(String idea, ModelConfig cfg, HttpClient client, ModelConfig.Target target)
+            throws IOException, InterruptedException {
+        var payload = new java.util.HashMap<String, Object>(Map.of("model", target.id(), "stream", false, "temperature", 0,
+                "max_tokens", 2400, "messages", List.of(Map.of("role","system","content",RULES),
+                        Map.of("role","user","content",idea))));
+        if (target.effort() != null) payload.put("reasoning_effort", target.effort());
         var request = HttpRequest.newBuilder(URI.create(cfg.baseUrl() + "/chat/completions"))
                 .timeout(Duration.ofSeconds(45))
                 .header("Authorization", "Bearer " + cfg.apiKey())
@@ -45,11 +77,10 @@ public final class QuantResearch {
                 .header("User-Agent","opencode/1.0")
                 .header("x-opencode-session","ses_miniharness_quant_research")
                 .POST(HttpRequest.BodyPublishers.ofByteArray(JSON.writeValueAsBytes(payload))).build();
-        var response = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofSeconds(8))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build()
-                .send(request, HttpResponse.BodyHandlers.ofString());
+        return client.send(request, HttpResponse.BodyHandlers.ofString());
+    }
+
+    private static JsonNode parse(HttpResponse<String> response) throws IOException {
         if (response.statusCode() != 200) throw new IOException("model HTTP " + response.statusCode());
         var answer = JSON.readTree(response.body());
         String content = answer.path("choices").path(0).path("message").path("content").asText("").strip();
@@ -73,14 +104,14 @@ public final class QuantResearch {
             Files.copy(saved, System.out);
             return;
         }
-        var rule = interpret(idea, cfg);
+        var result = interpret(idea, cfg);
         var engine = new ProcessBuilder(".venv/bin/python", "-B", "-m", "research.ideas")
                 .redirectOutput(ProcessBuilder.Redirect.INHERIT)
                 .redirectError(ProcessBuilder.Redirect.INHERIT);
         engine.environment().keySet().removeIf(k -> k.startsWith("ARENA_LLM_"));
         var proc = engine.start();
         try (var in = proc.getOutputStream()) {
-            JSON.writeValue(in, Map.of("rule",rule,"model",cfg.model(),"id",id));
+            JSON.writeValue(in, Map.of("rule",result.rule(),"model",result.model(),"id",id));
         }
         if (proc.waitFor() != 0) throw new IOException("backtest failed");
     }

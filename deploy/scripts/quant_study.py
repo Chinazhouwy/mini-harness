@@ -128,7 +128,7 @@ def call(kind,payload):
         raise ValueError(kind+' '+str(result.get('error') or result.get('stderr') or '返回被截断')[-220:])
     return result
 
-def run_case(plan,source,sha,ticker,window,parts,delay):
+def run_case(plan,source,sha,ticker,window,parts,delay,model):
     cfg=dict(ticker=ticker,series=plan['series'],sha=sha,window=window,parts=parts,lag=delay,
              cooldown=plan['cooldown'],start=plan['start'],end=plan['end'],years=plan['years'])
     code=source+'config = '+repr(cfg)+'\n'+Path(__file__).with_name('study_runner.py').read_text().rstrip()
@@ -148,7 +148,7 @@ def run_case(plan,source,sha,ticker,window,parts,delay):
         code=code,sandbox_code_sha256=run['code_sha256'],trade_events=orders,
         data_source='quant-history15'+(' + FRED '+plan['series'] if sha else ''),
         data_gaps=risk,ai_summary=f"次日可交易开盘执行，冷却{plan['cooldown']}日，候选{len(orders)}次，扫描中跳过{data['skipped']}个对齐缺口或拆分邻近日。",
-        risk_warnings='研究试算，不参与排名。'+risk,model='deepseek-v4.1-flash-fast')
+        risk_warnings='研究试算，不参与排名。'+risk,model=model)
     payload['request_id']='study-v6-'+hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()[:40]
     result=call('research-save',payload)
     if result['scorable'] or result['alert_authorized']: raise ValueError('研究隔离失败')
@@ -160,8 +160,9 @@ def study(text):
     if not isinstance(text,str) or not 3<=len(text)<=3000 or re.search(r'账户余额|持仓截图|银行卡|身份证|密钥|密码|1[3-9]\d{9}',text):
         raise ValueError('请仅发脱敏公开策略，最多3000字')
     messages=[dict(role='system',content=PROMPT),dict(role='user',content=text)]
+    cfg=load_config("STUDY")
     for attempt in range(2):
-        raw=call_llm(messages,load_config(),temperature=0,max_tokens=7500)
+        raw=call_llm(messages,cfg,temperature=0,max_tokens=7500)
         try:
             plan=json.loads(strip_fence(raw))
             if not isinstance(plan,dict): raise ValueError('必须返回对象')
@@ -176,7 +177,7 @@ def study(text):
     sha=fetch_series(plan['series'])
     rows=[]
     for ticker,window,parts in cases:
-        rows.append(run_case(plan,source,sha,ticker,window,parts,plan['nav_lag']))
+        rows.append(run_case(plan,source,sha,ticker,window,parts,plan['nav_lag'],cfg['model']))
     return dict(ok=True,plan=plan,source=source,sha=sha,results=rows)
 
 if __name__=='__main__':

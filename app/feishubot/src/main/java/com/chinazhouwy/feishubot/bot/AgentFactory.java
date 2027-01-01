@@ -50,7 +50,7 @@ public class AgentFactory implements AutoCloseable {
 
     private record AgentKey(String botId, EntryKind entryKind) {}
 
-    private final Model model;
+    private final AiConfig.TaskModels models;
     private final AgentStateStore stateStore;
     private final FeishuTools tools;
     private final DeepSeekWebTools webTools;
@@ -85,7 +85,14 @@ public class AgentFactory implements AutoCloseable {
                         ServerSandboxTools serverSandboxTools,
                         AgentEventStore eventStore,
                         AgentWorkspace workspace) {
-        this.model = model;
+        this(new AiConfig.TaskModels(model, model, model, model), stateStore, tools, webTools,
+                scheduleTaskTool, quantResearchTool, serverSandboxTools, eventStore, workspace);
+    }
+
+    AgentFactory(AiConfig.TaskModels models, AgentStateStore stateStore, FeishuTools tools,
+                 DeepSeekWebTools webTools, ScheduleTaskTool scheduleTaskTool, QuantResearchTool quantResearchTool,
+                 ServerSandboxTools serverSandboxTools, AgentEventStore eventStore, AgentWorkspace workspace) {
+        this.models = models;
         this.stateStore = stateStore;
         this.tools = tools;
         this.webTools = webTools;
@@ -113,6 +120,7 @@ public class AgentFactory implements AutoCloseable {
     }
 
     private ReActAgent buildAgent(Bot bot, EntryKind entryKind) {
+        Model model = entryKind == EntryKind.CHAT ? models.chat() : models.scheduled();
         Toolkit toolkit = new Toolkit();
         toolkit.registerTool(tools);
         if (webTools != null && webTools.isEnabled()) {
@@ -120,7 +128,7 @@ public class AgentFactory implements AutoCloseable {
         } else {
             toolkit.registerTool(new FinanceWebTools());
         }
-        toolkit.registerAgentTool(tools.createSubAgentTool(model, stateStore, webTools, eventStore));
+        toolkit.registerAgentTool(tools.createSubAgentTool(models.child(), stateStore, webTools, eventStore));
         // 仅聊天入口开放定时任务管理、量化研究与服务器沙箱工具，定时执行入口在结构层面彻底隔离。
         if (entryKind == EntryKind.CHAT) {
             if (scheduleTaskTool != null) {
