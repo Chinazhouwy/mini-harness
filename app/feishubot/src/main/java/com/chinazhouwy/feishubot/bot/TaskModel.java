@@ -42,6 +42,11 @@ record TaskModel(Task task, Model primary, Model backup, Duration firstToken,
         });
     }
 
+    String actualName(Turn turn) {
+        var selected = overrides.getOrDefault(turn.taskId(), this);
+        return (turn.switched().contains(task) ? selected.backup : selected.primary).getModelName();
+    }
+
     private Flux<ChatResponse> request(List<Msg> messages, List<ToolSchema> tools,
                                        GenerateOptions options, Turn turn) {
         if (turn != null && turn.switched().contains(task)) {

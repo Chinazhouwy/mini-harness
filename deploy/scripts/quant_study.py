@@ -178,7 +178,7 @@ def study(text):
     rows=[]
     for ticker,window,parts in cases:
         rows.append(run_case(plan,source,sha,ticker,window,parts,plan['nav_lag'],cfg['model']))
-    return dict(ok=True,plan=plan,source=source,sha=sha,results=rows)
+    return dict(ok=True,model=cfg['model'],plan=plan,source=source,sha=sha,results=rows)
 
 if __name__=='__main__':
     try:

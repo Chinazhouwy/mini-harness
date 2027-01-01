@@ -125,6 +125,7 @@ public class AiReplyService implements AutoCloseable {
                 try (lease) {
                     Bot bot = botRegistry.requireBot(task.botId());
                     String answer = executeTracked(bot, AgentFactory.EntryKind.SCHEDULED, task.instruction(), context);
+                    answer = ReplyModelMiddleware.format(context, answer);
                     sender.sendText(task.chatId(), answer);
                     eventStore.appEvent(context, "MESSAGE_SENT", "OK", "feishu", LogSanitizer.preview(answer, 120));
                     eventStore.appEvent(context, "SCHEDULED_TASK", "OK", task.taskId(), null);
@@ -172,7 +173,7 @@ public class AiReplyService implements AutoCloseable {
                     .map(event -> ((AgentResultEvent) event).getResult())
                     .filter(result -> result != null && result.getTextContent() != null)
                     .map(result -> result.getTextContent())
-                    .contextWrite(ctx -> ctx.put(TaskModel.Turn.class, turn))
+                    .contextWrite(ctx -> ctx.put(TaskModel.Turn.class, turn).put(RuntimeContext.class, context))
                     .blockLast(REPLY_TIMEOUT);
             String text = answer == null || answer.isBlank() ? "（模型返回了空回复）" : sources.appendTo(answer);
             eventStore.appEvent(context, "AGENT_REPLY", "OK", bot.name(), LogSanitizer.preview(text, 120));

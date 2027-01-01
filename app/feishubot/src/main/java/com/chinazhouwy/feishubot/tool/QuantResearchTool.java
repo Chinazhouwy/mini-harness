@@ -90,13 +90,15 @@ public final class QuantResearchTool {
     @Tool(name = "quant_study", description = "自定义ETF研究：公开策略原文、外部指数历史、净值、因子组合，自动生成Python信号并隔离回放。只支持固定预算买入持有，不可用内置策略替换。")
     public ToolResultBlock study(@ToolParam(name = "idea", description = "仅公开假设，含六位ETF代码，勿含个人数据") String idea) {
         try {
-            return ToolResultBlock.success(runStudy(idea));
+            return ToolResultBlock.success(runStudy(idea).text());
         } catch (IOException e) {
             return ToolResultBlock.error("自主研究未完成：" + e.getMessage());
         }
     }
 
-    public static String runStudy(String idea) throws IOException {
+    public record StudyReply(String model, String text) {}
+
+    public static StudyReply runStudy(String idea) throws IOException {
         var data = UnixJsonClient.call(Path.of("/run/quant-study.sock"), Map.of("idea", idea));
         if (!data.path("ok").asBoolean()) throw new IOException(data.path("error").asText("无有效结果"));
         var plan = data.path("plan");
@@ -122,7 +124,9 @@ public final class QuantResearchTool {
                     .append(" · 最大回撤 ").append(formatPct(st.path("drawdown")))
                     .append("\n编号 ").append(row.path("id").asText()).append("\n");
         }
-        return text.append("\n原工作台 → 策略管理 → 规则与来源，查看代码和逐笔明细。").toString();
+        String model = data.path("model").asText();
+        if (!model.matches("[A-Za-z0-9._-]{1,80}")) throw new IOException("研究结果缺少有效模型标识");
+        return new StudyReply(model, text.append("\n原工作台 → 策略管理 → 规则与来源，查看代码和逐笔明细。").toString());
     }
 
     @Tool(name = "quant_backtest", readOnly = true,

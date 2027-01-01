@@ -74,6 +74,12 @@ public final class FeishuSender {
 
     static String buildCardJson(String rawText) {
         String markdown = normalizeMarkdown(rawText);
+        String[] parts = markdown.split("\n──────────\n", 2);
+        var elements = parts.length == 2 && parts[0].startsWith("模型 · ")
+                ? List.of(Map.of("tag", "markdown", "content", "**" + parts[0] + "**"),
+                          Map.of("tag", "hr"),
+                          Map.of("tag", "markdown", "content", parts[1]))
+                : List.of(Map.of("tag", "markdown", "content", markdown));
         Map<String, Object> card = Map.of(
                 "schema", "2.0",
                 "config", Map.of(
@@ -81,12 +87,7 @@ public final class FeishuSender {
                         "update_multi", true
                 ),
                 "body", Map.of(
-                        "elements", List.of(
-                                Map.of(
-                                        "tag", "markdown",
-                                        "content", markdown
-                                )
-                        )
+                        "elements", elements
                 )
         );
         try {

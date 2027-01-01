@@ -167,6 +167,7 @@ public class AgentFactory implements AutoCloseable {
                 .middleware(new CompactionMiddleware(null, model, compactionConfig, learnedWindows, false))
                 .middleware(new RepeatedFailureGuard())
                 .middleware(new ModelRequestLogMiddleware())
+                .middleware(new ReplyModelMiddleware())
                 .middleware(eventStore.middleware())
                 .build();
         createdCount.incrementAndGet();

@@ -302,4 +302,15 @@ class FeishuGatewayAndQuantTest {
         event.setEvent(data);
         return event;
     }
+
+    @Test void modelLabelComesBeforeDividerAndAnswer() throws Exception {
+        var json = new com.fasterxml.jackson.databind.ObjectMapper();
+        var body = FeishuSender.buildCardJson("模型 · OpenCode Go · MiniMax M4\n──────────\n正文");
+        var parts = json.readTree(body).path("body").path("elements");
+        assertThat(parts.size()).isEqualTo(3);
+        assertThat(parts.get(0).path("content").asText()).contains("OpenCode Go · MiniMax M4");
+        assertThat(parts.get(1).path("tag").asText()).isEqualTo("hr");
+        assertThat(parts.get(2).path("content").asText()).isEqualTo("正文");
+        assertThat(FeishuSender.buildCardJson("继续等")).doesNotContain("模型 ·");
+    }
 }

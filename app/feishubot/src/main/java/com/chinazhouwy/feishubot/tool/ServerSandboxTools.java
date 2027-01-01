@@ -104,7 +104,7 @@ public final class ServerSandboxTools {
     }
 
     @Tool(name = "quant_python_sandbox", readOnly = true,
-            description = "在隔离的离线无网 Python 3.11 沙箱中执行自定义量化研究与历史回测脚本。环境特点：只读挂载本地历史行情目录 /data/quant-history15（环境变量 QUANT_DATA_DIR，含 etf/*.parquet、etf/*.factors、fund/*.parquet、stock/*.parquet 等），预装 numpy/pandas/pyarrow/duckdb；完全断网、无任何密钥、内存上限 512MB、默认超时 25 秒（最大 35 秒）。仅用于历史数据模拟研究，请打印简洁清晰的结构化统计结果。")
+            description = "在隔离的离线无网 Python 3.11 沙箱中执行自定义量化研究与历史回测脚本。环境特点：只读挂载本地历史行情目录 /data/quant-history15（环境变量 QUANT_DATA_DIR，含 etf/*.parquet、etf/*.factors、fund/*.parquet、stock/*.parquet 等），预装 numpy/pandas/pyarrow/duckdb；完全断网、无任何密钥、内存上限 512MB、默认超时 25 秒（最大 35 秒）。仅用于历史数据模拟研究，请打印简洁清晰的结构化统计结果。探索策略时合并试算，预留最后两轮复跑完整信号和保存支持的规则，未获保存回执须说明未保存。ETF factors 第三和第四列为累计份额倍数和累计现金，按相邻比值和差额处理。仅用信号时已公开的数据，收盘信号最早下个交易时点成交，对照同成本持有。")
     public ToolResultBlock runPythonSandbox(
             @ToolParam(name = "code", description = "要执行的 Python 3 脚本正文（最多 24000 字符），用 print 输出核心回测指标与校验摘要")
                     String code,

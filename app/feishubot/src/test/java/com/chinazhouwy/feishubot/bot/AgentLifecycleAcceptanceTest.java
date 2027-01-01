@@ -79,6 +79,7 @@ class AgentLifecycleAcceptanceTest {
     private static final class StubModel implements Model {
         private final CopyOnWriteArrayList<RecordedCall> calls = new CopyOnWriteArrayList<>();
         private volatile CallHandler handler;
+        private String modelName = "stub-model";
 
         StubModel(CallHandler handler) {
             this.handler = handler;
@@ -93,7 +94,7 @@ class AgentLifecycleAcceptanceTest {
 
         @Override
         public String getModelName() {
-            return "stub-model";
+            return modelName;
         }
     }
 
@@ -333,7 +334,7 @@ class AgentLifecycleAcceptanceTest {
             assertThat(env.stateStore().exists("feishu-user", "main:task:" + task.taskId())).isTrue();
             assertThat(env.sent()).hasSize(1);
             assertThat(env.sent().getFirst().chatId()).isEqualTo("chat_owner");
-            assertThat(env.sent().getFirst().text()).contains("定时复盘结果");
+            assertThat(env.sent().getFirst().text()).startsWith("模型 · stub-model\n──────────\n定时复盘结果");
         }
     }
 
@@ -488,12 +489,16 @@ class AgentLifecycleAcceptanceTest {
                 ? toolCallResponse("fallback-schedule", "schedule_task",
                     Map.of("cron", "0 0 9 * * *", "instruction", "模拟复盘"))
                 : textResponse("已处理"));
+        backup.modelName = "kimi-k3.1-pro";
         var model = new TaskModel(com.chinazhouwy.feishubot.config.ModelConfig.Task.CHAT,
                 primary, backup, Duration.ofSeconds(2));
         try (var env = newEnv(model, null, 4, Duration.ofSeconds(10))) {
             var service = env.replyService();
-            assertThat(service.reply("chat_owner", "九点复盘", service.newContext("chat_owner", "test1")))
-                    .contains("已处理");
+            var context = service.newContext("chat_owner", "test1");
+            var answer = service.reply("chat_owner", "九点复盘", context);
+            assertThat(answer).doesNotContain("模型 ·");
+            assertThat(ReplyModelMiddleware.format(context, answer))
+                    .isEqualTo("模型 · OpenCode Go · Kimi K3.1 Pro\n──────────\n已处理");
             assertThat(env.scheduler().list()).hasSize(1);
             assertThat(primary.calls).hasSize(1);
             assertThat(backup.calls).hasSize(2);

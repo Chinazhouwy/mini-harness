@@ -1,6 +1,7 @@
 package com.chinazhouwy.feishubot.messaging;
 
 import com.chinazhouwy.feishubot.bot.AiReplyService;
+import com.chinazhouwy.feishubot.bot.ReplyModelMiddleware;
 import com.chinazhouwy.feishubot.tool.QuantResearchTool;
 import com.chinazhouwy.feishubot.monitor.AgentEventStore;
 import com.chinazhouwy.feishubot.monitor.LogSanitizer;
@@ -209,7 +210,9 @@ public class FeishuBotListener {
             if (study) {
                 eventStore.appEvent(traceContext, "TOOL_CALL_DETAIL", "START", "quant_study", "公开策略研究");
                 try {
-                    answer = QuantResearchTool.runStudy(text);
+                    var result = QuantResearchTool.runStudy(text);
+                    answer = result.text();
+                    ReplyModelMiddleware.recordGo(traceContext, result.model());
                     eventStore.appEvent(traceContext, "TOOL_CALL_DETAIL", "SUCCESS", "quant_study", "回测已保存");
                 } catch (java.io.IOException e) {
                     answer = "研究未完成，未换用其他策略。" + LogSanitizer.redactSecrets(e.getMessage());
@@ -221,8 +224,9 @@ public class FeishuBotListener {
             long latencyMs = (System.nanoTime() - start) / 1_000_000;
             log.info("AI 回复完成 messageId={} chatId={} elapsedMs={} replyLen={}",
                     messageId, LogSanitizer.maskId(chatId), latencyMs, answer == null ? 0 : answer.length());
-            sender.sendText(chatId, answer);
-            eventStore.appEvent(traceContext, "MESSAGE_SENT", "OK", "feishu", LogSanitizer.preview(answer, 120));
+            String outgoing = ReplyModelMiddleware.format(traceContext, answer);
+            sender.sendText(chatId, outgoing);
+            eventStore.appEvent(traceContext, "MESSAGE_SENT", "OK", "feishu", LogSanitizer.preview(outgoing, 120));
             if (!study && "p2p".equals(message.getChatType())) {
                 aiReplyService.recordCompletedReply(chatId, text, answer, traceContext);
             }
