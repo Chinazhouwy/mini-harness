@@ -71,3 +71,5 @@ FeishuBotApplication (Java 21 虚拟线程 + Spring Boot 4.1 + AppCDS)
 ## R-006 飞书回复模型标识
 
 ReplyModelMiddleware 在推理完成时读取当轮路由和切换记录。直接研究由 quant_study 返回模型。发送时才附加标签，卡片用原生 hr，记忆保留原文。
+
+聊天运行时观察 AgentScope ExceedMaxItersEvent，当轮以 LIMIT 记录 AGENT_REPLY。此事件触发总结，服务不退出，不能用服务重启替代续跑。

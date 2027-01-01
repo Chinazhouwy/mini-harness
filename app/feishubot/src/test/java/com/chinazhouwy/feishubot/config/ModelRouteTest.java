@@ -11,6 +11,7 @@ class ModelRouteTest {
                 "MINIHARNESS_SUBAGENT_BACKUP", "spare");
         for (var task : ModelConfig.Task.values()) {
             var expected = switch (task) {
+                case CHAT -> new ModelConfig.Route("deepseek-v4.1-flash#high","minimax-m4#high");
                 case SUBAGENT -> new ModelConfig.Route("worker","spare");
                 case SCHEDULED -> new ModelConfig.Route("minimax-m4#high","deepseek-v4-pro#high");
                 default -> new ModelConfig.Route("deepseek-v4.1-flash-fast#high","minimax-m4#high");

@@ -163,6 +163,20 @@ class AgentLifecycleAcceptanceTest {
     }
 
     @Test
+    void iterationLimitMarksOnlyTheInterruptedTurn() {
+        AtomicInteger count = new AtomicInteger();
+        StubModel model = new StubModel((messages, tools) -> count.incrementAndGet() <= 10
+                ? toolCallResponse("step-" + count.get(), "list_tools", Map.of()) : textResponse("小结"));
+        try (HarnessEnv env = newEnv(model, null, 4, Duration.ofSeconds(10))) {
+            var service = env.replyService();
+            String partial = service.reply("chat_a", "探索", service.newContext("chat_a", "m-1"));
+            assertThat(partial).contains("10 轮上限", "未自动续跑", "小结");
+            assertThat(service.reply("chat_a", "下一轮", service.newContext("chat_a", "m-2")))
+                    .doesNotContain("轮上限");
+        }
+    }
+
+    @Test
     void a1_concurrentChatsIsolatePromptsAndScheduleTargets() throws Exception {
         CyclicBarrier bothInModel = new CyclicBarrier(2);
         AtomicInteger callSeq = new AtomicInteger();

@@ -32,6 +32,7 @@ public final class ReplyModelMiddleware implements MiddlewareBase {
 
     public static void recordGo(RuntimeContext context, String model) {
         String name = switch (model) {
+            case "deepseek-v4.1-flash" -> "DeepSeek V4.1 Flash";
             case "deepseek-v4.1-flash-fast" -> "DeepSeek V4.1 Flash Fast";
             case "deepseek-v4-pro" -> "DeepSeek V4 Pro";
             case "minimax-m4" -> "MiniMax M4";

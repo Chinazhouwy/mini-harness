@@ -47,7 +47,7 @@ public record ModelConfig(
             String allowed = switch (parts[0]) {
                 case "minimax-m4" -> "low|medium|high|xhigh|max";
                 case "deepseek-v4-pro" -> "high|max";
-                case "glm-5.3", "glm-5.4", "deepseek-v4.1-flash-fast", "kimi-k3.1-pro" -> "low|high|max";
+                case "glm-5.3", "glm-5.4", "deepseek-v4.1-flash", "deepseek-v4.1-flash-fast", "kimi-k3.1-pro" -> "low|high|max";
                 case "qwen4-max" -> "low|high|xhigh";
                 default -> throw new IllegalArgumentException("未验证此模型的思考档位，请省略 # 后缀");
             };
@@ -77,7 +77,8 @@ public record ModelConfig(
         String prefix = "MINIHARNESS_" + task + "_";
         String flash = model.equals(OPENCODE_GO_MODEL) ? model + "#high" : model;
         String primary = switch (task) {
-            case CHAT, MEMORY, QUANT -> flash;
+            case CHAT -> "deepseek-v4.1-flash#high";
+            case MEMORY, QUANT -> flash;
             case SCHEDULED, SUBAGENT -> "minimax-m4#high";
         };
         String backup = switch (task) {

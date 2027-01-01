@@ -9,6 +9,7 @@ import com.chinazhouwy.feishubot.schedule.SchedTask;
 import io.agentscope.core.ReActAgent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.event.AgentResultEvent;
+import io.agentscope.core.event.ExceedMaxItersEvent;
 import io.agentscope.harness.agent.gateway.TurnLease;
 import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
@@ -168,7 +169,10 @@ public class AiReplyService implements AutoCloseable {
             var turn = new TaskModel.Turn(scheduled == null ? "" : scheduled.taskId(),
                     java.util.concurrent.ConcurrentHashMap.newKeySet());
             String answer = agent.streamEvents(userText, context)
-                    .doOnNext(event -> eventStore.agentEvent(context, event))
+                    .doOnNext(event -> {
+                        if (event instanceof ExceedMaxItersEvent limit) context.put(ExceedMaxItersEvent.class, limit);
+                        eventStore.agentEvent(context, event);
+                    })
                     .filter(AgentResultEvent.class::isInstance)
                     .map(event -> ((AgentResultEvent) event).getResult())
                     .filter(result -> result != null && result.getTextContent() != null)
@@ -176,7 +180,11 @@ public class AiReplyService implements AutoCloseable {
                     .contextWrite(ctx -> ctx.put(TaskModel.Turn.class, turn).put(RuntimeContext.class, context))
                     .blockLast(REPLY_TIMEOUT);
             String text = answer == null || answer.isBlank() ? "（模型返回了空回复）" : sources.appendTo(answer);
-            eventStore.appEvent(context, "AGENT_REPLY", "OK", bot.name(), LogSanitizer.preview(text, 120));
+            boolean limited = context.get(ExceedMaxItersEvent.class) != null;
+            if (limited) {
+                text = "阶段总结 · 已达到 " + agent.getMaxIters() + " 轮上限，本轮已停止，未自动续跑。\n\n" + text;
+            }
+            eventStore.appEvent(context, "AGENT_REPLY", limited ? "LIMIT" : "OK", bot.name(), LogSanitizer.preview(text, 120));
             log.info("Agent 回合完成 bot={} entry={} sessionId={} replyLen={}",
                     bot.id(), entryKind, LogSanitizer.maskId(sessionId), text.length());
             return "【" + bot.name() + "】" + text;

@@ -8,7 +8,7 @@
 
 |职责|变量标识|主模型|备用|
 |---|---|---|---|
-|飞书聊天|CHAT|deepseek-v4.1-flash-fast#high|minimax-m4#high|
+|飞书聊天|CHAT|deepseek-v4.1-flash#high|minimax-m4#high|
 |定时复盘|SCHEDULED|minimax-m4#high|deepseek-v4-pro#high|
 |委派子任务|SUBAGENT|minimax-m4#high|glm-5.3#high|
 |记忆整理|MEMORY|deepseek-v4.1-flash-fast#high|minimax-m4#high|
