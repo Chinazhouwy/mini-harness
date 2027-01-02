@@ -1,5 +1,6 @@
 package com.chinazhouwy.feishubot.messaging;
 
+import com.chinazhouwy.feishubot.ProjectPaths;
 import com.chinazhouwy.feishubot.bot.AiReplyService;
 import com.chinazhouwy.feishubot.bot.ReplyModelMiddleware;
 import com.chinazhouwy.feishubot.tool.QuantResearchTool;
@@ -184,6 +185,18 @@ public class FeishuBotListener {
             }
             if (!dedupStore.tryClaim(messageId, chatId)) {
                 log.info("忽略重复投递的飞书消息 messageId={} chatId={}", messageId, LogSanitizer.maskId(chatId));
+                return;
+            }
+
+            if (PortfolioLedger.accepts(text.strip())) {
+                if (credentials.boundChatId() == null || openId == null || !openId.equals(credentials.ownerOpenId())) return;
+                var ledger = new PortfolioLedger(ProjectPaths.home().resolve("data/portfolio.db"));
+                try {
+                    sender.sendText(chatId, ledger.reply(text.strip()));
+                } catch (java.sql.SQLException e) {
+                    log.error("个人账本访问失败，SQLite 错误码 {}", e.getErrorCode());
+                    sender.sendText(chatId, "账本访问失败，请先查账核对，再尝试登记。");
+                }
                 return;
             }
 

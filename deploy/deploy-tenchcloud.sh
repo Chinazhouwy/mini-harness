@@ -74,9 +74,11 @@ done
 [[ -f /opt/quantlab/research-v1/research/ideas.py ]] && cp -a /opt/quantlab/research-v1/research/ideas.py "$BK/research-v1/"
 [[ -f /opt/quantlab/research-v1/research/chat_agent.py ]] && cp -a /opt/quantlab/research-v1/research/chat_agent.py "$BK/research-v1/"
 
-if [[ -f /var/lib/miniharness-feishubot/data/miniharness.db ]]; then
-  python3 -c "import sqlite3; src=sqlite3.connect('/var/lib/miniharness-feishubot/data/miniharness.db'); dst=sqlite3.connect('$BK/miniharness.db'); src.backup(dst); dst.close(); src.close()"
-fi
+for db in miniharness.db portfolio.db; do
+  if [[ -f /var/lib/miniharness-feishubot/data/$db ]]; then
+    python3 -c "import sqlite3; src=sqlite3.connect('/var/lib/miniharness-feishubot/data/$db'); dst=sqlite3.connect('$BK/$db'); src.backup(dst); dst.close(); src.close()"
+  fi
+done
 umask 022
 mkdir -p /opt/miniharness-feishubot-releases
 if [[ -d /opt/miniharness-feishubot && ! -L /opt/miniharness-feishubot ]]; then

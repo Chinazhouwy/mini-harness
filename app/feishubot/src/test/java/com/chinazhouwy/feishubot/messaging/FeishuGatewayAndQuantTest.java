@@ -264,6 +264,8 @@ class FeishuGatewayAndQuantTest {
                     new AppCredentials("cli_test_id", "test_secret", "ou_owner", "oc_1"),
                     sender, replyService, eventStore, dedup, guard, false);
             try {
+                listener.handleMessage(buildEvent("om_ledger_denied", "oc_1", "ou_stranger", "最新持仓"));
+                listener.handleMessage(buildEvent("om_ledger_group", "oc_2", "ou_owner", "最新持仓"));
                 listener.handleMessage(buildEvent("om_wrong_chat", "oc_2", "ou_owner", "hi"));
                 var group = buildEvent("om_group", "oc_1", "ou_owner", "hi");
                 group.getEvent().getMessage().setChatType("group");
@@ -276,6 +278,9 @@ class FeishuGatewayAndQuantTest {
                 listener.handleMessage(buildEvent("om_2", "oc_1", "ou_owner", "hi")); // duplicate redelivery
                 assertThat(modelCalls.get()).isEqualTo(1);
                 assertThat(delivered).hasSize(1);
+                listener.handleMessage(buildEvent("om_ledger", "oc_1", "ou_owner", "持仓帮助"));
+                assertThat(delivered.get(1)).contains("记成交");
+                assertThat(modelCalls.get()).isEqualTo(1);
             } finally {
                 listener.stop();
                 replyService.close();

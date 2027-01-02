@@ -125,3 +125,6 @@ Claude Code 编写调度逻辑，Codex 审核、修正时区计算、精简定�
 ## 2027-01-01 飞书研究轮次复核
 
 聊天主模型改为普通 DeepSeek V4.1 Flash High。云端用现有研究客户端发合成请求获 OK。Java 55 项、Python 18 项通过，含连续调用工具触顶后下一轮无误标。聊天实际注册 17 个工具，包含 web_search 和 spawn_agent，未注册 Antigravity。Mac 独立执行过一次 Gemini 方案复核，不代表机器人已有该工具。
+
+## R-007 本人私聊账本
+Java clean verify 56 项，deploy/scripts 目录 unittest discover 19 项通过。覆盖本人及非本人、绕开模型、缺失日期、按平台取最新、重复与冲突回滚。手机实收待验证。
