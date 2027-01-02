@@ -556,7 +556,7 @@ def fetch_series(series):
 def call(kind,payload):
     try:
         with socket.socket(socket.AF_UNIX) as conn:
-            conn.settimeout(40)
+            conn.settimeout(245 if kind == 'gemini' else 40)
             conn.connect('/run/quant-'+kind+'.sock')
             conn.sendall(json.dumps(payload,ensure_ascii=False).encode()+b'\n')
             conn.shutdown(socket.SHUT_WR)
@@ -617,9 +617,21 @@ def _plan_study(text):
         sys.path.insert(0,'/opt/quantlab/research-v1')
     from research.chat_agent import load_config,call_llm,strip_fence
     messages=[dict(role='system',content=PROMPT),dict(role='user',content=text)]
-    cfg=load_config("STUDY")
+    cfg = None
+    model = None
+    if os.environ.get('QUANT_GEMINI') == '1':
+        try:
+            gemini = call('gemini', {'prompt': PROMPT + '\n公开回测请求：' + text})
+            raw = gemini['text']
+            model = gemini['model']
+        except RetryableStudyError:
+            print('STUDY Gemini unavailable; switching to OpenCode Go', file=sys.stderr)
     for attempt in range(2):
-        raw=call_llm(messages,cfg,temperature=0,max_tokens=7500)
+        if attempt or model is None:
+            if cfg is None:
+                cfg = load_config('STUDY')
+            raw = call_llm(messages,cfg,temperature=0,max_tokens=7500)
+            model = cfg['model']
         try:
             plan=json.loads(strip_fence(raw))
             if not isinstance(plan,dict): raise ValueError('必须返回对象')
@@ -631,11 +643,11 @@ def _plan_study(text):
         except (ValueError,KeyError,TypeError,SyntaxError) as e:
             if attempt: raise
             messages.extend([dict(role='assistant',content=raw),dict(role='user',content='修复代码/参数错误，不可改变原意：'+str(e)[:160])])
-    model=validate_model_id(cfg.get('model'))
+    model=validate_model_id(model)
     return plan,cases,source,model
 
 def study(text, job_id=None):
-    if not isinstance(text,str) or not 3<=len(text)<=3000 or re.search(r'账户余额|持仓截图|银行卡|身份证|密钥|密码|1[3-9]\d{9}',text):
+    if not isinstance(text,str) or not 3<=len(text)<=3000 or re.search(r'我的持仓|账户余额|持仓截图|持仓明细|资金账号|我的账户|个人账户|银行卡|身份证|密钥|密码|1[3-9]\d{9}',text):
         raise PermanentStudyError('请仅发脱敏公开策略，最多3000字')
     job_id=validate_job_id(job_id)
     if job_id is None:

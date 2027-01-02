@@ -1,5 +1,9 @@
 # 主应用架构与设计取舍
 
+## 2027-01-02 R-012 云端 Gemini 研究规划
+
+quant-study → 私有 Unix 套接字 → quant-gemini@.service → agy-cloud。按请求启动，独立系统用户。研究服务验证计划、编译受限表达式后沿用原沙箱和保存服务。见 [任务模型](TASK_MODELS.md)。
+
 ## 2027-01-02 R-011 飞书异步研究
 
 FeishuBotListener 在普通消息去重前区分直接研究。StudyJobStore 以消息唯一键登记 SQLite。StudyJobService 单消费者，提交唤醒并每分钟扫描。执行租约 120 秒并续租，发送租约 45 秒，按租约代次隔离旧写入。研究最多 3 次，结果先落库再用稳定 UUID 最多发送 5 次。跨飞书去重窗口不能保证只送一次。quant_study.py 在 /var/lib/quant-study-jobs/jobs 加锁并原子保存计划和每组结果，核验输入及数据版本，按固定 request_id 请求原有保存服务。数据变更需重新发起。

@@ -1,0 +1,27 @@
+[Unit]
+Description=Google Antigravity public ETF planner
+After=mihomo.service
+
+[Service]
+User=orca-dev
+Environment=HOME=/home/orca-dev
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+UMask=0077
+WorkingDirectory=/tmp
+PrivateTmp=yes
+PrivateDevices=yes
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=tmpfs
+BindReadOnlyPaths=/home/orca-dev/.local/bin
+BindPaths=/home/orca-dev/.gemini/antigravity-cli /home/orca-dev/.gemini/config/projects
+InaccessiblePaths=-/var/lib/miniharness-feishubot -/var/lib/quant-study-jobs -/etc/quantlab -/run/credentials -/etc/credstore.encrypted
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+MemoryMax=512M
+CPUQuota=100%
+RuntimeMaxSec=240
+TasksMax=96
+ExecStart=/usr/bin/python3 -I -B /opt/miniharness-feishubot/scripts/quant_gemini.py

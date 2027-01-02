@@ -8,7 +8,7 @@ User=quant-feishu
 StateDirectory=quant-public-series quant-study-jobs
 StateDirectoryMode=0755
 EnvironmentFile=/etc/quantlab/llm.env
-Environment=OPENBLAS_NUM_THREADS=1
+Environment=OPENBLAS_NUM_THREADS=1 QUANT_GEMINI=1
 Environment=QUANT_STUDY_STATE_DIR=/var/lib/quant-study-jobs/jobs
 UMask=0077
 BindReadOnlyPaths=/var/lib/quant-history15/etf:/data/quant-history15/etf
@@ -26,6 +26,6 @@ CapabilityBoundingSet=
 RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
 MemoryMax=220M
 CPUQuota=75%
-RuntimeMaxSec=260
+RuntimeMaxSec=500
 TasksMax=16
 ExecStart=/opt/quantlab/research-v1/.venv/bin/python -I -B /opt/miniharness-feishubot/scripts/quant_study.py

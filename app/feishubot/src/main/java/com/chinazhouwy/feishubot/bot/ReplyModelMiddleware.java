@@ -35,6 +35,7 @@ public final class ReplyModelMiddleware implements MiddlewareBase {
     }
 
     public static String goLabel(String model) {
+        if ("gemini-4-neon-xhigh".equals(model)) return "Google Antigravity · Gemini Neon XHigh";
         String name = switch (model) {
             case "deepseek-v4.1-flash" -> "DeepSeek V4.1 Flash";
             case "deepseek-v4.1-flash-fast" -> "DeepSeek V4.1 Flash Fast";

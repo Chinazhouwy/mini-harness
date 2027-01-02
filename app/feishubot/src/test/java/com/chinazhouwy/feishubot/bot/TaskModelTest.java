@@ -20,6 +20,13 @@ import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.Mockito.*;
 
 class TaskModelTest {
+    @Test
+    void studyLabelsIdentifyTheActualProvider() {
+        assertTrue(ReplyModelMiddleware.formatGo("gemini-4-neon-xhigh", "OK")
+                .startsWith("模型 · Google Antigravity · Gemini Neon XHigh"));
+        assertTrue(ReplyModelMiddleware.formatGo("minimax-m4", "OK").contains("OpenCode Go"));
+    }
+
     final Model primary = mock(Model.class);
     final Model backup = mock(Model.class);
     final ChatResponse chunk = ChatResponse.builder().id("test").build();

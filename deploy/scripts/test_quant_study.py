@@ -14,9 +14,28 @@ import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 import quant_study as q
+import quant_gemini
 
 
 class StudyTests(unittest.TestCase):
+    @patch('quant_gemini.subprocess.run')
+    def test_cli_only_uses_final_result(self, run):
+        run.return_value.returncode = 0
+        run.return_value.stdout = json.dumps({'event': 'start'})+'\n'+json.dumps({
+            'event': 'result', 'result': {'response': '{"symbols":["512890"]}'}})
+        self.assertEqual(quant_gemini.plan('public strategy')['text'], '{"symbols":["512890"]}')
+        self.assertNotIn('public strategy', ' '.join(run.call_args.args[0]))
+        self.assertIn('public strategy', run.call_args.kwargs['input'])
+        run.return_value.returncode = 1
+        self.assertTrue(quant_gemini.plan('public strategy')['retryable'])
+
+    @patch.dict(os.environ, QUANT_GEMINI="1")
+    def test_private_input_never_reaches_planner(self):
+        with patch.object(q, 'call') as send:
+            with self.assertRaises(q.PermanentStudyError):
+                q.study('我的持仓 512890')
+            send.assert_not_called()
+
     def test_unrelated_formula(self):
         p=dict(series='',nav_lag=0,factors={'ratio':'price / mean(prices,window)'},buy='ratio < 0.91')
         self.assertIn('ratio < 0.91', q.compile_signal(p))
@@ -198,6 +217,24 @@ class StudyCheckpointTests(unittest.TestCase):
             raise AssertionError('unexpected kind: ' + kind)
 
         return fake_call
+
+    @patch.dict(os.environ, QUANT_GEMINI="1")
+    def test_gemini_planner_and_failover(self):
+        calls = []
+        plan = self._make_plan()
+        response = {'model': 'gemini-4-neon-xhigh', 'text': json.dumps(plan)}
+        with self._patch_chat_agent(plan, primary='minimax-m4', llm_calls=calls):
+            with patch.object(q, 'call', return_value=response) as invoke:
+                self.assertEqual(q._plan_study(self.IDEA)[3], response['model'])
+                self.assertEqual(invoke.call_args.args[0], 'gemini')
+                self.assertFalse(calls)
+            with patch.object(q, 'call', return_value=dict(response, text='{"unsupported":"卖出"}')):
+                with self.assertRaises(q.UnsupportedStudyError):
+                    q._plan_study(self.IDEA)
+                self.assertFalse(calls)
+            with patch.object(q, 'call', side_effect=q.RetryableStudyError('timeout')):
+                self.assertEqual(q._plan_study(self.IDEA)[3], 'minimax-m4')
+                self.assertEqual(len(calls), 1)
 
     def test_legacy_request_without_job_id_has_no_checkpoint(self):
         plan = self._make_plan(windows=(60,))

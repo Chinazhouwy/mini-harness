@@ -13,7 +13,7 @@
 |委派子任务|SUBAGENT|minimax-m4#high|glm-5.3#high|
 |记忆整理|MEMORY|deepseek-v4.1-flash-fast#high|minimax-m4#high|
 |结构化参数解析|QUANT|deepseek-v4.1-flash-fast#high|minimax-m4#high|
-|自主研究方案与纠错|STUDY|minimax-m4#high|kimi-k3.1-pro#high|
+|公开 ETF 自主研究|STUDY|Google Antigravity · Gemini Neon XHigh|minimax-m4#high → kimi-k3.1-pro#high|
 
 短解析输出预算 2400 tokens，研究保留 7500。判断依据是短输出预算可能先被推理用完。高档仅用于需要再分析的任务。模型接受参数不保证内部推理行为相同。每轮只在可重试故障时切换，答错、格式异常、超出生成预算均不会自动花第二份额度。
 
@@ -31,7 +31,9 @@ MINIHARNESS_TASK_7ABF1357_1111_4444_ABCD_FFFFFFFFFFFF=deepseek-v4-pro,deepseek-v
 
 AgentScope Java 2.1.0-beta2。AiReplyService 通过 Reactor Context 把回合状态传给 TaskModel，同一回合按职责独立记录是否已切换。AgentFactory 缓存仍按机器人和入口隔离。主流首个事件前出现 408、429、5xx、连接失败或首包等待超过45秒时，备用接收原消息与工具定义。已经有事件后出错，直接报错。下次独立运行重新使用主模型。应用不会重新执行整轮工具，无法保证供应商对超时的请求未计费。
 
-量化在解析阶段切换，结果写入实际模型名，随后才启动计算。my-quant 的 research/chat_agent.py 保留本次调用的选择，deploy/scripts/quant_study.py 纠错沿用同一个配置。quant-idea 网络超时每次20秒，给90秒进程上限内的回测留空间。STUDY 每次45秒。401、403、无效 JSON、参数错误、沙箱错误和回测失败都不触发换模。两模型共享同一套餐，账号总额度耗尽时可能都失败。失败记录为 model_failover，日志不含用户消息或密钥。状态按单次执行保留，不支持进程重启后自动续跑。
+公开 ETF 研究先通过 /run/quant-gemini.sock 调用腾讯云 orca-dev 的 agy-cloud。该用户需预先完成 Google 登录。quant-feishu 不读取 Google 凭据。CLI 通过标准输入接收公开策略，禁用文件、终端、网络工具与 MCP。请求由 Google 处理，CLI 可能保留公开研究会话。研究上下文不得包含账本、个人信息或密钥。输入检查是启发式的。
+
+Gemini 规划限时 230 秒。临时不可用时改用 OpenCode Go STUDY 路由，后者单次请求限时 45 秒。计划格式或表达式无效时由 OpenCode Go 尝试一次纠错。明确不支持的规则直接停止。沙箱失败不换模型。展示的是最后生成有效方案的模型。已有断点继续使用原方案。需要停用 Gemini 时从 quant-study@.service 移除 QUANT_GEMINI=1 并 daemon-reload。普通聊天、子任务和 QUANT 不经此通道。
 
 ## 核验与发布边界
 
