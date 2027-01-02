@@ -324,6 +324,9 @@ public class FeishuBotListener {
             var traceContext = aiReplyService.newContext(chatId, messageId);
             if (classified) {
                 traceContext.put(Kind.class, intent);
+                if (text.matches("(?is).*(审核|送审|复核|独立评审).*")) {
+                    traceContext.put("research.reviewRequired", true);
+                }
                 eventStore.appEvent(traceContext, "INTENT_CLASSIFIED", intent == Kind.UNAVAILABLE ? "FAILED" : "OK",
                         "gemini-helium-high", intent.name());
             }
@@ -344,8 +347,8 @@ public class FeishuBotListener {
                     }
                 } else {
                     String request = switch (intent) {
-                        case EXPLORE -> "请用可用工具查证公开资料，说明证据和缺口。未登记回测，不要自行启动回测。用户原话：\n" + text;
-                        case FOLLOWUP -> "仅依据已有上下文续答，指代不明时请澄清，不新建任务。用户原话：\n" + text;
+                        case EXPLORE -> "查证公开资料。量化假设用 quant_review 审核，获准后可在沙箱检验并保存反证，不启动正式任务。用户原话：\n" + text;
+                        case FOLLOWUP -> "承接已有上下文。若是继续研究，主动送审、验证并保存，不重复登记已有任务。用户原话：\n" + text;
                         case BACKTEST -> "只讨论方案，不启动回测。若缺标的或规则，指出缺失项。用户原话：\n" + text;
                         default -> text;
                     };

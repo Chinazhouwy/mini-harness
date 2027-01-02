@@ -1374,6 +1374,35 @@ def handle(req: dict[str, Any]) -> dict[str, Any]:
     if SECRET_PATTERN.search(raw_dump):
         raise ValueError("研究记录中检测到疑似密钥或私钥内容，已拒绝写入管理页面")
 
+    if req.get("result_kind") == "research_note":
+        fields = {"name": 80, "hypothesis": 3000, "logic": 16000, "code": MAX_CODE_CHARS,
+                  "data_source": 240, "ai_summary": 2000, "risk_warnings": 1500, "start": 10, "end": 10}
+        if set(req) - fields.keys() - {"result_kind"}:
+            raise ValueError("研究笔记不接收额外指标、交易或授权字段")
+        record = {k: require_str(req, k, limit) for k, limit in fields.items()}
+        if not record["logic"].startswith(("ACCEPT ", "ACCEPT\n", "ACCEPT\r\n")):
+            raise ValueError("缺少通过的设计审核意见")
+        if parse_iso_date(record["start"], "start") >= parse_iso_date(record["end"], "end"):
+            raise ValueError("研究区间必须满足 start < end")
+        run_id = secrets.token_hex(12)
+        record.update(id=run_id, run_id=run_id, title=record["name"], checked=datetime.now(TZ).isoformat(),
+                      result_kind="research_note", verified_by="note_schema_only", status="draft",
+                      scorable=False, alert_authorized=False, code_sha256=sha256_hex(record["code"]))
+        STATE_DIR.mkdir(parents=True, exist_ok=True)
+        write_immutable_json(STATE_DIR / f"{run_id}.json", record)
+        return {"ok": True, "run_id": run_id, "scorable": False, "alert_authorized": False}
+
+    if req.get("run_status", "success") == "success" and req.get("status", "backtest") == "backtest":
+        required = ["strategy_id", "name", "start", "end", "capital", "hypothesis", "logic",
+                    "code", "data_source", "ai_summary", "risk_warnings"]
+        if "strategy_version" not in req:
+            required.append("version")
+        if req.get("result_kind", "scored_backtest") != "exploratory":
+            required.append("symbol")
+        missing = [key for key in required if key not in req]
+        if missing:
+            raise ValueError("缺少必填字段: " + ", ".join(missing) + "。无交易曲线的因子研究请用 quant_save_note")
+
     strategy_id = require_str(req, "strategy_id", 48)
     if not ID_PATTERN.fullmatch(strategy_id):
         raise ValueError("strategy_id 仅允许小写字母、数字、下划线和连字符（2~48位）")

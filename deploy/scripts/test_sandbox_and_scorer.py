@@ -72,6 +72,24 @@ class CodexAuditRegressionTest(unittest.TestCase):
         self.state_dir.mkdir()
         self.data_dir.mkdir()
 
+    def test_note_has_no_returns_or_trading_permissions(self):
+        req = dict(result_kind="research_note", name="反证", start="2023-01-01", end="2025-01-01",
+                   data_source="公开", hypothesis="假设", logic="ACCEPT 设计可检验", code="print(1)",
+                   ai_summary="未发现增量", risk_warnings="样本不足")
+        for extra in (dict(capital=123), dict(alert_authorized=True), dict(strategy={}),
+                      dict(logic="REVISE 修改"), dict(start="2026-01-01")):
+            self.assertFalse(self.invoke_save({**req, **extra})["ok"])
+        result = self.invoke_save(req)
+        record = json.loads((self.state_dir / (result["run_id"] + ".json")).read_text())
+        self.assertFalse(record["alert_authorized"] or record["scorable"])
+        self.assertNotIn("strategy", record)
+        self.assertEqual(record["logic"], req["logic"])
+
+    def test_missing_fields_are_reported_together(self):
+        err = self.invoke_save(dict(result_kind="exploratory"))["error"]
+        for key in ("strategy_id", "name", "version", "start", "end", "capital", "risk_warnings"):
+            self.assertIn(key, err)
+
     def test_cumulative_etf_cash_and_share_factors(self):
         days = make_synthetic_etf_parquet(self.data_dir)
         rows = [[str(days[5]), 1, 2, 1.126], [str(days[4]), 1, 2, 0.88],

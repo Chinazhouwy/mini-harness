@@ -157,11 +157,11 @@ class FeishuStudyRoutingTest {
             verify(aiReply).reply(anyString(), org.mockito.ArgumentMatchers.contains("查证公开资料"), any());
             when(router.classify("继续")).thenReturn(Kind.FOLLOWUP);
             listener.handleMessage(messageEvent("om_continue", CHAT, "p2p", OWNER, "继续"));
-            verify(aiReply).reply(anyString(), org.mockito.ArgumentMatchers.contains("仅依据已有上下文"), any());
+            verify(aiReply).reply(anyString(), org.mockito.ArgumentMatchers.contains("承接已有上下文"), any());
             when(router.classify(anyString())).thenReturn(Kind.CHAT);
             String question = "Gemini 通道为啥不可用啊？先排查一下它通道为啥不可用";
             listener.handleMessage(messageEvent("om_health", CHAT, "p2p", OWNER, question));
-            assertThat(sent.getLast().text()).contains("分类通道正常", "本次未测试", "尚未接入独立");
+            assertThat(sent.getLast().text()).contains("分类通道正常", "本次未测试", "独立审核使用 quant_review");
             verify(aiReply, never()).reply(anyString(), org.mockito.ArgumentMatchers.eq(question), any());
             when(router.classify(anyString())).thenReturn(Kind.UNAVAILABLE);
             listener.handleMessage(messageEvent("om_health_error", CHAT, "p2p", OWNER, "Gemini 状态"));

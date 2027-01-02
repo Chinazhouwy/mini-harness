@@ -1,6 +1,7 @@
 package com.chinazhouwy.feishubot.tool;
 
 import com.fasterxml.jackson.databind.JsonNode;
+import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.tool.Tool;
 import io.agentscope.core.tool.ToolParam;
@@ -103,13 +104,21 @@ public final class ServerSandboxTools {
         }
     }
 
+    public ResearchReview reviewer() {
+        return new ResearchReview(socketTransport("/run/quant-gemini.sock"));
+    }
+
     @Tool(name = "quant_python_sandbox", readOnly = true,
             description = "在隔离的离线无网 Python 3.11 沙箱中执行自定义量化研究与历史回测脚本。环境特点：只读挂载本地历史行情目录 /data/quant-history15（环境变量 QUANT_DATA_DIR，含 etf/*.parquet、etf/*.factors、fund/*.parquet、stock/*.parquet 等），预装 numpy/pandas/pyarrow/duckdb；完全断网、无任何密钥、内存上限 512MB、默认超时 25 秒（最大 35 秒）。仅用于历史数据模拟研究，请打印简洁清晰的结构化统计结果。探索策略时合并试算，预留最后两轮复跑完整信号和保存支持的规则，未获保存回执须说明未保存。ETF factors 第三和第四列为累计份额倍数和累计现金，按相邻比值和差额处理。仅用信号时已公开的数据，收盘信号最早下个交易时点成交，对照同成本持有。")
-    public ToolResultBlock runPythonSandbox(
+    public ToolResultBlock runPythonSandbox(RuntimeContext ctx,
             @ToolParam(name = "code", description = "要执行的 Python 3 脚本正文（最多 24000 字符），用 print 输出核心回测指标与校验摘要")
                     String code,
             @ToolParam(name = "timeout_sec", description = "可选超时秒数，范围 3~35，默认 25", required = false)
                     Integer timeoutSec) {
+        var verdict = ctx.get(ResearchReview.Verdict.class);
+        if (ResearchReview.required(ctx) && (verdict == null || !verdict.accepted())) {
+            return ToolResultBlock.error("尚无本轮通过的设计。先调用 quant_review，按意见修订并取得 ACCEPT 后再执行。");
+        }
         if (sandboxTransport == null) {
             return ToolResultBlock.error("当前未配置隔离 Python 沙箱套接字（feishu.sandbox.socket-path）。");
         }
@@ -129,7 +138,12 @@ public final class ServerSandboxTools {
             JsonNode resp = sandboxTransport.invoke(req);
             SandboxOutcome outcome = parseSandboxOutcome(resp);
             return switch (outcome) {
-                case SandboxOutcome.Completed c -> ToolResultBlock.success(formatSandboxCompleted(c));
+                case SandboxOutcome.Completed c -> {
+                    if (verdict != null && verdict.accepted()) {
+                        ctx.put(Experiment.class, new Experiment(verdict, code));
+                    }
+                    yield ToolResultBlock.success(formatSandboxCompleted(c));
+                }
                 case SandboxOutcome.TimedOut t -> ToolResultBlock.error(formatSandboxTimedOut(t));
                 case SandboxOutcome.Failed f -> ToolResultBlock.error(formatSandboxFailed(f));
             };
@@ -139,18 +153,54 @@ public final class ServerSandboxTools {
         }
     }
 
+    private record Experiment(ResearchReview.Verdict verdict, String code) {}
+
+    @Tool(name = "quant_save_note", description = "保存本轮最新成功的因子研究或反证，自动附上实际代码、送审方案和 Gemini 审核。不计分，不需本金、曲线或模拟收益。")
+    public ToolResultBlock saveNote(RuntimeContext ctx,
+            @ToolParam(name = "name", description = "公开研究标题，最多80字") String name,
+            @ToolParam(name = "start", description = "样本起日 YYYY-MM-DD") String start,
+            @ToolParam(name = "end", description = "样本止日 YYYY-MM-DD") String end,
+            @ToolParam(name = "data_source", description = "公开数据来源与样本范围") String source,
+            @ToolParam(name = "summary", description = "真实检验结果与结论，最多2000字") String summary,
+            @ToolParam(name = "limitations", description = "局限、反证或后续假设，最多1500字") String risks) {
+        var experiment = ctx.get(Experiment.class);
+        if (experiment == null || experiment.verdict() != ctx.get(ResearchReview.Verdict.class)) {
+            return ToolResultBlock.error("请先用 quant_review 通过审核，再成功执行本轮沙箱检验。");
+        }
+        if (researchSaveTransport == null) return ToolResultBlock.error("未配置研究保存服务。");
+        try {
+            var result = researchSaveTransport.invoke(Map.of(
+                    "result_kind", "research_note", "name", name, "start", start, "end", end,
+                    "data_source", source, "ai_summary", summary, "risk_warnings", risks,
+                    "hypothesis", experiment.verdict().proposal(), "logic", experiment.verdict().response(),
+                    "code", experiment.code()));
+            String id = result.path("run_id").asText();
+            if (!result.path("ok").asBoolean() || !id.matches("[a-f0-9]{24}")) {
+                return ToolResultBlock.error("研究笔记保存未确认：" + result.path("error").asText("缺少回执"));
+            }
+            return ToolResultBlock.success("已保存原策略管理页 #research，研究笔记不计分，runId=" + id);
+        } catch (Exception e) {
+            return ToolResultBlock.error("研究保存未确认，请核对管理页：" + e.getClass().getSimpleName());
+        }
+    }
+
     @Tool(name = "quant_save_research",
             description = "将策略研究结果提交至受信任校验与独立计分服务并写入 my-quant 原有「策略管理」页面（沙箱本身无写权限）。"
-                    + "严格区分三类 result_kind："
+                    + "无交易曲线的因子检验请改用 quant_save_note。必填 strategy_id(小写字母数字_-共2~48位)、name、version、start/end(YYYY-MM-DD)、capital(正数)、hypothesis、logic、code(至少10字)、data_source、ai_summary、risk_warnings。"
+                    + "正式计分另需 symbol 和 rules。严格区分三类 result_kind："
                     + "(1) scored_backtest（正式计分回测）：禁止提交调用方手填 trade_events；必须传 symbol 与受支持的结构化 rules"
                     + "（仅白名单 kind: buy_and_hold / ma_trend / ma_cross，未知或未实现参数如 stop_loss_pct 会被直接拒绝），"
                     + "由可信引擎读取原始行情现场逐时点生成成交、扣成本并独立计分；"
                     + "(2) reproducible_study（可复现/代理研究，scorable=false 不进正式排名）：支持传结构化代理规则（如缺 ^NDX 时的 drawdown_premium_dual_factor）或传带 signal_date 的 trade_events 供独立重放校验；"
                     + "(3) exploratory（自由探索记录，scorable=false 不进正式排名）：记录探索性研究结论与数据缺口。"
                     + "每次不同参数/代码/重跑均生成独立不可变 run_id，严禁覆盖历史实验，严禁设为正式交易提醒。")
-    public ToolResultBlock saveResearchRecord(
+    public ToolResultBlock saveResearchRecord(RuntimeContext ctx,
             @ToolParam(name = "record_json", description = "符合策略管理 Schema 的完整脱敏 JSON 字符串（不含任何密钥或个人真实账户明细）")
                     String recordJson) {
+        var verdict = ctx.get(ResearchReview.Verdict.class);
+        if (ResearchReview.required(ctx) && (verdict == null || !verdict.accepted())) {
+            return ToolResultBlock.error("本轮尚无通过的设计，请先调用 quant_review。");
+        }
         if (researchSaveTransport == null) {
             return ToolResultBlock.error("当前未配置受信任策略落库套接字（feishu.research-save.socket-path）。");
         }
@@ -164,6 +214,9 @@ public final class ServerSandboxTools {
             JsonNode parsed = UnixJsonClient.JSON.readTree(recordJson);
             if (parsed == null || !parsed.isObject()) {
                 return ToolResultBlock.error("record_json 必须是 JSON 对象。");
+            }
+            if ("research_note".equals(parsed.path("result_kind").asText())) {
+                return ToolResultBlock.error("请使用 quant_save_note 保存因子研究，审核和代码自动附加。");
             }
             @SuppressWarnings("unchecked")
             Map<String, Object> payload = UnixJsonClient.JSON.convertValue(parsed, Map.class);

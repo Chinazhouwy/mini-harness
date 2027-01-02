@@ -139,6 +139,7 @@ public class AgentFactory implements AutoCloseable {
             }
             if (serverSandboxTools != null) {
                 toolkit.registerTool(serverSandboxTools);
+                toolkit.registerTool(serverSandboxTools.reviewer());
             }
         }
         toolkit.registerTool(new ToolList());

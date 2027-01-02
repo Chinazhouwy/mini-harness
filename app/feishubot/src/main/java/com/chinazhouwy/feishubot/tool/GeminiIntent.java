@@ -25,7 +25,7 @@ public final class GeminiIntent {
         String live = result == Kind.UNAVAILABLE
                 ? "本次 Gemini 意图识别未成功，原因未确认。不能据此判定登录失效或代理故障。"
                 : "本次 Gemini Helium High 已返回意图分类，分类通道正常。";
-        return live + "\n公开 ETF 回测规划另走 Gemini Neon XHigh，本次未测试。普通调研由聊天助手分析，尚未接入独立的 Gemini 审核。";
+        return live + "\n公开 ETF 回测规划另走 Gemini Neon XHigh，本次未测试。独立审核使用 quant_review，分类成功不代表审核已完成。";
     }
 
     public Kind classify(String text) {

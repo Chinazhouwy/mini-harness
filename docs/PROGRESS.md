@@ -1,5 +1,9 @@
 # 进度与验收记录
 
+## 2027-01-02 R-015 研究审核与因子笔记
+
+本地 Java clean verify -DlongTurn=true 76 项通过。补齐正式保存入口审核检查、调整继续指令后常规 verify 75 项通过，长时项默认跳过。Python unittest discover -s deploy/scripts 37 项通过。上线另验真实审核、隔离执行、面板回读与飞书连接。
+
 ## 2027-01-02 R-014 长对话执行时限
 
 云端主聊天出现 LIMIT。取消聊天默认 10 轮截断，总时限从 10 调整为 20 分钟，连续 2 分钟无事件仍超时。离线 clean verify -DlongTurn=true 共 74 项通过，无跳过。使用模拟模型连续完成 15 轮工具调用，第 16 轮正常回答，定时入口仍为 10 轮。部署状态以云端 RELEASE_MANIFEST 和连接日志为准。

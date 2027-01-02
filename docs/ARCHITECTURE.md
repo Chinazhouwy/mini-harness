@@ -1,5 +1,9 @@
 # 主应用架构与设计取舍
 
+## 2027-01-02 R-015 研究审核与因子笔记
+
+聊天工具 quant_review 经既有隔离 socket 的 review 请求送 Neon XHigh，85 秒预算。按 RuntimeContext 存储本轮审核，重审撤销前一结果。EXPLORE、FOLLOWUP 和明确要求审核时，沙箱及研究保存校验 ACCEPT。只校验本轮审核状态，不能证明代码逐行符合方案。quant_save_note 仅取同轮同次审核下最近成功的脚本，手填描述和日期由服务校验格式。research_note 只作草稿，不参与交易和收益计分。
+
 ## 2027-01-02 R-014 长对话执行时限
 
 AgentScope 2.1.0-beta2 的 ReActAgent.Builder 默认 maxIters=10，要求正整数。AgentFactory 仅给 CHAT 设 Integer.MAX_VALUE，实际由 AiReplyService 的 timeout 和 blockLast 限时。每轮仍执行原中间件，调用次数增加会增加用量。不会自动重放已中止的历史任务。

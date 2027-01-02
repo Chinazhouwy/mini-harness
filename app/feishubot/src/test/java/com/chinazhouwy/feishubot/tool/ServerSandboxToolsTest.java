@@ -2,6 +2,7 @@ package com.chinazhouwy.feishubot.tool;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.message.ToolResultBlock;
 import io.agentscope.core.message.ToolResultState;
 import org.junit.jupiter.api.Test;
@@ -21,6 +22,52 @@ import static org.assertj.core.api.Assertions.assertThat;
 /** 验证服务器只读感知、行情目录检索与隔离 Python 沙箱工具（含真实 Unix Domain Socket 往返）。 */
 class ServerSandboxToolsTest {
     private static final ObjectMapper JSON = new ObjectMapper();
+    private final RuntimeContext ctx = RuntimeContext.builder().sessionId("test").build();
+
+    @Test
+    void researchNeedsRealApprovalAndSuccessfulCodeInSameTurn() {
+        var saved = new AtomicReference<java.util.Map<String, Object>>();
+        var tools = new ServerSandboxTools(null, req -> JSON.readTree("""
+                {"ok":true,"exit_code":0,"timed_out":false,"duration_ms":30,"stdout":"42","stderr":""}
+                """), req -> {
+            saved.set(req);
+            return JSON.readTree("{\"ok\":true,\"run_id\":\"abcdef0123456789abcdef01\"}");
+        });
+        var decision = new AtomicReference<>("REVISE 控制波动率");
+        var reviewer = new ResearchReview(req -> {
+            assertThat(req.get("kind")).isEqualTo("review");
+            return JSON.createObjectNode().put("ok", true).put("model", "gemini-4-neon-xhigh")
+                    .put("text", decision.get());
+        });
+        ctx.put(GeminiIntent.Kind.class, GeminiIntent.Kind.EXPLORE);
+        assertThat(tools.runPythonSandbox(ctx, "print(42)", 5).getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(reviewer.review(ctx, "融资余额").getOutput().toString()).contains("REVISE");
+        assertThat(tools.runPythonSandbox(ctx, "print(42)", 5).getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(tools.saveResearchRecord(ctx, "{}").getState()).isEqualTo(ToolResultState.ERROR);
+        decision.set("ACCEPT 已控制波动率");
+        reviewer.review(ctx, "控制波动率");
+        assertThat(tools.runPythonSandbox(ctx, "print(42)", 5).getState()).isEqualTo(ToolResultState.SUCCESS);
+        assertThat(tools.saveNote(ctx, "测试", "2024-01-01", "2025-01-01", "行情", "结果", "限制")
+                .getState()).isEqualTo(ToolResultState.SUCCESS);
+        assertThat(saved.get()).containsEntry("code", "print(42)").containsEntry("logic", decision.get());
+        var next = RuntimeContext.builder().sessionId("test").build();
+        next.put(GeminiIntent.Kind.class, GeminiIntent.Kind.EXPLORE);
+        assertThat(tools.runPythonSandbox(next, "print(42)", 5).getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(reviewer.review(ctx, "我的持仓").getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(tools.saveNote(ctx, "测试", "2024-01-01", "2025-01-01", "行情", "结果", "限制")
+                .getState()).isEqualTo(ToolResultState.ERROR);
+    }
+
+    @Test
+    void wrongModelOrEmptyReviewNeverGrantsApproval() {
+        var reviewer = new ResearchReview(req -> JSON.createObjectNode().put("ok", true)
+                .put("model", "gemini-helium-high").put("text", "ACCEPT 分类"));
+        assertThat(reviewer.review(ctx, "公开研究").getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(ctx.get(ResearchReview.Verdict.class).accepted()).isFalse();
+        var empty = new ResearchReview(req -> JSON.createObjectNode().put("ok", true)
+                .put("model", "gemini-4-neon-xhigh").put("text", "ACCEPT"));
+        assertThat(empty.review(ctx, "公开研究").getState()).isEqualTo(ToolResultState.ERROR);
+    }
 
     @TempDir
     Path tempDir;
@@ -78,7 +125,7 @@ class ServerSandboxToolsTest {
         assertThat(cat.getOutput().toString())
                 .contains("etf/sh513100.parquet").contains("fund/513100.parquet").contains("2026-12-25").contains("cumulative");
 
-        ToolResultBlock py = tools.runPythonSandbox("print('hello')", 20);
+        ToolResultBlock py = tools.runPythonSandbox(ctx, "print('hello')", 20);
         assertThat(py.getState()).isEqualTo(ToolResultState.SUCCESS);
         assertThat(py.getOutput().toString()).contains("318 ms").contains("CAGR=16.4%");
     }
@@ -87,7 +134,7 @@ class ServerSandboxToolsTest {
     void enforcesValidationAndHandlesTimeoutAndFailure() {
         ServerSandboxTools unconfigured = new ServerSandboxTools("", "");
         assertThat(unconfigured.serverStatus().getState()).isEqualTo(ToolResultState.ERROR);
-        assertThat(unconfigured.runPythonSandbox("print(1)", null).getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(unconfigured.runPythonSandbox(ctx, "print(1)", null).getState()).isEqualTo(ToolResultState.ERROR);
 
         ServerSandboxTools timeoutTool = new ServerSandboxTools(
                 null,
@@ -95,10 +142,10 @@ class ServerSandboxToolsTest {
                         {"ok": false, "exit_code": -1, "timed_out": true, "duration_ms": 30001, "error": "sandbox execution timed out after 30s", "stdout": "partial", "stderr": ""}
                         """)
         );
-        assertThat(timeoutTool.runPythonSandbox("   ", 10).getState()).isEqualTo(ToolResultState.ERROR);
-        assertThat(timeoutTool.runPythonSandbox("x".repeat(25_000), 10).getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(timeoutTool.runPythonSandbox(ctx, "   ", 10).getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(timeoutTool.runPythonSandbox(ctx, "x".repeat(25_000), 10).getState()).isEqualTo(ToolResultState.ERROR);
 
-        ToolResultBlock timedOut = timeoutTool.runPythonSandbox("while True: pass", 99);
+        ToolResultBlock timedOut = timeoutTool.runPythonSandbox(ctx, "while True: pass", 99);
         assertThat(timedOut.getState()).isEqualTo(ToolResultState.ERROR);
         assertThat(timedOut.getOutput().toString()).contains("超时").contains("partial");
 
@@ -108,7 +155,7 @@ class ServerSandboxToolsTest {
                         {"ok": false, "exit_code": 1, "timed_out": false, "duration_ms": 80, "stdout": "", "stderr": "KeyError: 'foo'"}
                         """)
         );
-        ToolResultBlock failed = failTool.runPythonSandbox("raise KeyError('foo')", 5);
+        ToolResultBlock failed = failTool.runPythonSandbox(ctx, "raise KeyError('foo')", 5);
         assertThat(failed.getState()).isEqualTo(ToolResultState.ERROR);
         assertThat(failed.getOutput().toString()).contains("exit=1").contains("KeyError");
     }
@@ -137,7 +184,7 @@ class ServerSandboxToolsTest {
             });
 
             ServerSandboxTools tools = new ServerSandboxTools("", sock.toString());
-            ToolResultBlock ok = tools.runPythonSandbox("print('hi')", 120);
+            ToolResultBlock ok = tools.runPythonSandbox(ctx, "print('hi')", 120);
             serverThread.join(3_000);
 
             assertThat(ok.getState()).isEqualTo(ToolResultState.SUCCESS);
@@ -158,10 +205,10 @@ class ServerSandboxToolsTest {
                         {"ok": true, "id": "abcdef0123456789abcdef01", "strategy_id": "ndx_dual_factor", "version": "v1", "status": "backtest", "alert_authorized": false}
                         """)
         );
-        ToolResultBlock bad = tools.saveResearchRecord("not-json");
+        ToolResultBlock bad = tools.saveResearchRecord(ctx, "not-json");
         assertThat(bad.getState()).isEqualTo(ToolResultState.ERROR);
 
-        ToolResultBlock ok = tools.saveResearchRecord("""
+        ToolResultBlock ok = tools.saveResearchRecord(ctx, """
                 {"strategy_id":"ndx_dual_factor","name":"纳指双因子","version":"v1","status":"backtest"}
                 """);
         assertThat(ok.getState()).isEqualTo(ToolResultState.SUCCESS);
@@ -175,7 +222,7 @@ class ServerSandboxToolsTest {
     void round3ContractMatchesPythonScorerForSuccessAndRejectedInputs() throws Exception {
         // 1) 验证 Java 工具描述与 Python 契约一致：禁止手填 trade_events 走 scored_backtest，支持回显 effective_rules
         var toolAnn = ServerSandboxTools.class
-                .getDeclaredMethod("saveResearchRecord", String.class)
+                .getDeclaredMethod("saveResearchRecord", RuntimeContext.class, String.class)
                 .getAnnotation(io.agentscope.core.tool.Tool.class);
         assertThat(toolAnn.description())
                 .contains("禁止提交调用方手填 trade_events")
@@ -227,7 +274,7 @@ class ServerSandboxToolsTest {
         ServerSandboxTools liveTools = new ServerSandboxTools(null, null, pythonSubprocess);
 
         // 成功路径：结构化 buy_and_hold 规则通过可信引擎现场生成并回显 effective_rules
-        ToolResultBlock okRes = liveTools.saveResearchRecord("""
+        ToolResultBlock okRes = liveTools.saveResearchRecord(ctx, """
                 {
                   "strategy_id": "java_py_contract_ok",
                   "name": "Java到Python契约集成测试",
@@ -255,7 +302,7 @@ class ServerSandboxToolsTest {
                 .contains("buy_and_hold");
 
         // 失败路径 1：scored_backtest 传手填 trade_events 必须被拒绝
-        ToolResultBlock badEvents = liveTools.saveResearchRecord("""
+        ToolResultBlock badEvents = liveTools.saveResearchRecord(ctx, """
                 {
                   "strategy_id": "java_py_contract_bad_ev",
                   "name": "非法手填事件",
@@ -281,7 +328,7 @@ class ServerSandboxToolsTest {
         assertThat(badEvents.getOutput().toString()).contains("禁止直接提交");
 
         // 失败路径 2：ma_trend 携带未实现参数 stop_loss_pct=5 必须被明确拒绝
-        ToolResultBlock badStop = liveTools.saveResearchRecord("""
+        ToolResultBlock badStop = liveTools.saveResearchRecord(ctx, """
                 {
                   "strategy_id": "java_py_contract_bad_stop",
                   "name": "未知止损参数",
