@@ -1,0 +1,16 @@
+[Unit]
+Description=Private portfolio daily indicative valuations
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=quant-feishu
+UMask=0077
+WorkingDirectory=/var/lib/miniharness-feishubot
+ExecStart=/usr/bin/python3 -B /opt/miniharness-feishubot/scripts/portfolio_marks.py
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/miniharness-feishubot/data
+PrivateTmp=yes
+NoNewPrivileges=yes
+TimeoutStartSec=8min

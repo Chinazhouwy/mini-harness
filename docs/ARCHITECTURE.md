@@ -76,3 +76,6 @@ ReplyModelMiddleware 在推理完成时读取当轮路由和切换记录。直�
 
 ## R-007
 FeishuBotListener 验证绑定私聊和本人后在模型调用前处理 PortfolioLedger。独立 data/portfolio.db 保存 daily_positions 和 daily_operations。latest_positions 逐平台选择最近一次完整快照。deploy/scripts/portfolio_import.py 通过 stdin 接收经本地核对的完整平台日批次，单位为分。同批可重复导入，同日冲突拒绝。批内户别不跨日关联。发布前备份数据库，发布不替换业务数据。
+
+## R-008
+portfolio-marks.timer 北京时间 08:15、22:15 重估。外部行情接口仅查询公开代码。daily_marks 按估算日、平台、户别、代码、份额类别保存，写入前复查底表，保留行情日和持仓日。本人私聊「分析我的持仓」「分析持仓 支付宝」走隔离的聊天模型，不给工具、记忆、原始问题或原始仓位，先算匿名风险分档，返回时再拼接私有事实。查「最新估值」「每日估值 YYYY-MM-DD」不调用模型。

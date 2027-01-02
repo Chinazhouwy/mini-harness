@@ -1,0 +1,7 @@
+[Unit]
+Description=Update daily valuations after morning NAV and evening publication
+[Timer]
+OnCalendar=*-*-* 08,22:15:00 Asia/Shanghai
+Persistent=true
+[Install]
+WantedBy=timers.target

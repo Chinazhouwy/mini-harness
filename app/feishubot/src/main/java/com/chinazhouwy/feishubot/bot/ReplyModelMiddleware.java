@@ -31,6 +31,10 @@ public final class ReplyModelMiddleware implements MiddlewareBase {
     }
 
     public static void recordGo(RuntimeContext context, String model) {
+        context.put(Label.class, new Label(goLabel(model)));
+    }
+
+    static String goLabel(String model) {
         String name = switch (model) {
             case "deepseek-v4.1-flash" -> "DeepSeek V4.1 Flash";
             case "deepseek-v4.1-flash-fast" -> "DeepSeek V4.1 Flash Fast";
@@ -40,7 +44,7 @@ public final class ReplyModelMiddleware implements MiddlewareBase {
             case "glm-5.3" -> "GLM-5.3";
             default -> model;
         };
-        context.put(Label.class, new Label("OpenCode Go · " + name));
+        return "OpenCode Go · " + name;
     }
 
     public static String format(RuntimeContext context, String answer) {

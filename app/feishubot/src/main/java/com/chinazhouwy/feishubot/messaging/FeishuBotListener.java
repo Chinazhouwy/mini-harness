@@ -1,6 +1,7 @@
 package com.chinazhouwy.feishubot.messaging;
 
 import com.chinazhouwy.feishubot.ProjectPaths;
+import com.chinazhouwy.feishubot.bot.PortfolioReview;
 import com.chinazhouwy.feishubot.bot.AiReplyService;
 import com.chinazhouwy.feishubot.bot.ReplyModelMiddleware;
 import com.chinazhouwy.feishubot.tool.QuantResearchTool;
@@ -52,6 +53,7 @@ public class FeishuBotListener {
     private final FeishuMessageDedupStore dedupStore;
     private final FeishuAccessGuard accessGuard;
     private final MarketObservationService observationService;
+    private final PortfolioReview review;
     private final boolean wsEnabled;
     private final ExecutorService workers;
     private final com.lark.oapi.ws.Client wsClient;
@@ -63,7 +65,7 @@ public class FeishuBotListener {
                              FeishuMessageDedupStore dedupStore,
                              FeishuAccessGuard accessGuard,
                              boolean wsEnabled) {
-        this(credentials, sender, aiReplyService, eventStore, dedupStore, accessGuard, null, wsEnabled);
+        this(credentials, sender, aiReplyService, eventStore, dedupStore, accessGuard, null, null, wsEnabled);
     }
 
     @Autowired
@@ -74,6 +76,7 @@ public class FeishuBotListener {
                              FeishuMessageDedupStore dedupStore,
                              FeishuAccessGuard accessGuard,
                              MarketObservationService observationService,
+                             PortfolioReview review,
                              @Value("${feishu.ws.enabled:true}") boolean wsEnabled) {
         this.credentials = credentials;
         this.sender = sender;
@@ -82,6 +85,7 @@ public class FeishuBotListener {
         this.dedupStore = dedupStore;
         this.accessGuard = accessGuard;
         this.observationService = observationService;
+        this.review = review;
         this.wsEnabled = wsEnabled;
 
         ThreadFactory workerFactory = Thread.ofVirtual().name("feishu-ai-worker-", 0).factory();
@@ -192,7 +196,20 @@ public class FeishuBotListener {
                 if (credentials.boundChatId() == null || openId == null || !openId.equals(credentials.ownerOpenId())) return;
                 var ledger = new PortfolioLedger(ProjectPaths.home().resolve("data/portfolio.db"));
                 try {
-                    sender.sendText(chatId, ledger.reply(text.strip()));
+                    String command = text.strip();
+                    if (PortfolioLedger.isReview(command)) {
+                        var report = ledger.report(command);
+                        String answer;
+                        try {
+                            answer = report.bands().isEmpty() ? "" : review.review(report.bands()) + "\n\n";
+                        } catch (RuntimeException e) {
+                            log.warn("匿名持仓分析未完成 {}", e.getClass().getSimpleName());
+                            answer = "AI 分析失败，以下仅为账本统计。\n";
+                        }
+                        sender.sendText(chatId, answer + report.facts());
+                    } else {
+                        sender.sendText(chatId, ledger.reply(command));
+                    }
                 } catch (java.sql.SQLException e) {
                     log.error("个人账本访问失败，SQLite 错误码 {}", e.getErrorCode());
                     sender.sendText(chatId, "账本访问失败，请先查账核对，再尝试登记。");
