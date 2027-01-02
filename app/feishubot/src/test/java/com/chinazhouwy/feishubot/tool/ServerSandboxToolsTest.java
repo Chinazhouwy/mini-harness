@@ -49,13 +49,27 @@ class ServerSandboxToolsTest {
         assertThat(tools.runPythonSandbox(ctx, "print(42)", 5).getState()).isEqualTo(ToolResultState.SUCCESS);
         assertThat(tools.saveNote(ctx, "测试", "2024-01-01", "2025-01-01", "行情", "结果", "限制")
                 .getState()).isEqualTo(ToolResultState.SUCCESS);
-        assertThat(saved.get()).containsEntry("code", "print(42)").containsEntry("logic", decision.get());
+        assertThat(saved.get()).containsEntry("code", "print(42)").containsEntry("logic", decision.get() + "\n审核模型 gemini-4-neon-xhigh");
         var next = RuntimeContext.builder().sessionId("test").build();
         next.put(GeminiIntent.Kind.class, GeminiIntent.Kind.EXPLORE);
         assertThat(tools.runPythonSandbox(next, "print(42)", 5).getState()).isEqualTo(ToolResultState.ERROR);
         assertThat(reviewer.review(ctx, "我的持仓").getState()).isEqualTo(ToolResultState.ERROR);
         assertThat(tools.saveNote(ctx, "测试", "2024-01-01", "2025-01-01", "行情", "结果", "限制")
                 .getState()).isEqualTo(ToolResultState.ERROR);
+    }
+
+    @Test
+    void explicitRetryableFailureUsesSeparateBackupReview() {
+        var reviewer = new ResearchReview(req -> {
+            if (req.get("kind").equals("review")) {
+                return JSON.createObjectNode().put("ok", false).put("retryable", true);
+            }
+            assertThat(req.get("kind")).isEqualTo("review_backup");
+            return JSON.createObjectNode().put("ok", true).put("model", "gemini-helium-high")
+                    .put("text", "ACCEPT 仅作检验");
+        });
+        assertThat(reviewer.review(ctx, "公开因子").getOutput().toString()).contains("gemini-helium-high");
+        assertThat(ctx.get(ResearchReview.Verdict.class).accepted()).isTrue();
     }
 
     @Test

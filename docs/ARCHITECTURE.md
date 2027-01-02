@@ -2,7 +2,7 @@
 
 ## 2027-01-02 R-015 研究审核与因子笔记
 
-聊天工具 quant_review 经既有隔离 socket 的 review 请求送 Neon XHigh，85 秒预算。按 RuntimeContext 存储本轮审核，重审撤销前一结果。EXPLORE、FOLLOWUP 和明确要求审核时，沙箱及研究保存校验 ACCEPT。只校验本轮审核状态，不能证明代码逐行符合方案。quant_save_note 仅取同轮同次审核下最近成功的脚本，手填描述和日期由服务校验格式。research_note 只作草稿，不参与交易和收益计分。
+聊天工具 quant_review 经既有隔离 socket 的 review 请求送 Neon XHigh，Neon XHigh 55 秒，明确可重试的通道失败由 Helium High 以同一审稿指令再审 40 秒，REVISE 不切换。按 RuntimeContext 存储本轮审核，重审撤销前一结果。EXPLORE、FOLLOWUP 和明确要求审核时，沙箱及研究保存校验 ACCEPT。只校验本轮审核状态，不能证明代码逐行符合方案。quant_save_note 仅取同轮同次审核下最近成功的脚本，手填描述和日期由服务校验格式。research_note 只作草稿，不参与交易和收益计分。
 
 ## 2027-01-02 R-014 长对话执行时限
 

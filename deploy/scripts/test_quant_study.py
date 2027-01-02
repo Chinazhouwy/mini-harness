@@ -45,6 +45,17 @@ class StudyTests(unittest.TestCase):
         self.assertIn('gemini-helium-high', run.call_args.args[0])
         self.assertLess(run.call_args.kwargs['timeout'], 30)
 
+    @patch('quant_gemini.subprocess.run')
+    def test_review_backup_keeps_review_prompt_and_bounds_total_wait(self, run):
+        run.return_value.returncode = 0
+        run.return_value.stdout = json.dumps({'event':'result','result':{'response':'REVISE 缺少对照'}})
+        result = quant_gemini.plan('公开假设', review=True)
+        self.assertEqual(result['model'], 'gemini-4-neon-xhigh')
+        other = quant_gemini.plan('公开假设', review=True, backup=True)
+        self.assertEqual(other['model'], 'gemini-helium-high')
+        self.assertEqual(run.call_args_list[0].kwargs['input'], run.call_args_list[1].kwargs['input'])
+        self.assertLess(sum(call.kwargs['timeout'] for call in run.call_args_list), 115)
+
     def test_unrelated_formula(self):
         p=dict(series='',nav_lag=0,factors={'ratio':'price / mean(prices,window)'},buy='ratio < 0.91')
         self.assertIn('ratio < 0.91', q.compile_signal(p))

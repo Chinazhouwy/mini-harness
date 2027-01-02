@@ -2,7 +2,7 @@
 
 ## 2027-01-02 R-015 研究审核与因子笔记
 
-本地 Java clean verify -DlongTurn=true 76 项通过。补齐正式保存入口审核检查、调整继续指令后常规 verify 75 项通过，长时项默认跳过。Python unittest discover -s deploy/scripts 37 项通过。上线另验真实审核、隔离执行、面板回读与飞书连接。
+本地 Java clean verify -DlongTurn=true 76 项通过。补齐正式保存入口审核检查、调整继续指令后常规 verify 75 项通过，长时项默认跳过。Python unittest discover -s deploy/scripts 37 项通过。云端首次回放 Neon 85 秒超时，已加独立备用审核，常规 Java 76 通过、1 长时跳过，Python 38 通过。
 
 ## 2027-01-02 R-014 长对话执行时限
 
