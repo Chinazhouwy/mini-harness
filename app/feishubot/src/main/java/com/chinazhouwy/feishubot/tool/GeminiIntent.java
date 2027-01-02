@@ -15,11 +15,24 @@ public final class GeminiIntent {
 
     public enum Kind { CHAT, EXPLORE, BACKTEST, STATUS, FOLLOWUP, UNAVAILABLE }
 
+    public static boolean isChannelCheck(String text) {
+        String request = text.strip().toLowerCase(java.util.Locale.ROOT).replaceAll("\\s+", "");
+        return request.matches("gemini(通道)?(状态|自检|可用吗|能用吗|正常吗)[?？。]*")
+                || request.matches(".*gemini通道.*(排查|不可用|不通|异常|故障|连不上|能用|可用).*");
+    }
+
+    public static String channelReport(Kind result) {
+        String live = result == Kind.UNAVAILABLE
+                ? "本次 Gemini 意图识别未成功，原因未确认。不能据此判定登录失效或代理故障。"
+                : "本次 Gemini Helium High 已返回意图分类，分类通道正常。";
+        return live + "\n公开 ETF 回测规划另走 Gemini Neon XHigh，本次未测试。普通调研由聊天助手分析，尚未接入独立的 Gemini 审核。";
+    }
+
     public Kind classify(String text) {
         try {
             var result = UnixJsonClient.call(Path.of("/run/quant-gemini.sock"),
                     Map.of("kind", "intent", "prompt", text));
-            if (result.path("ok").asBoolean(false)) {
+            if (result.path("ok").asBoolean(false) && "gemini-helium-high".equals(result.path("model").asText())) {
                 return Kind.valueOf(result.path("text").asText().strip());
             }
             log.warn("Gemini 意图服务暂不可用");

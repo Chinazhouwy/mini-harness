@@ -26,6 +26,8 @@ ALLOWED_UNITS = [
     "miniharness-feishubot.service",
     "quant-arena-web.service",
     "quant-idea.socket",
+    "quant-gemini.socket",
+    "quant-study.socket",
     "quant-inspect.socket",
     "quant-sandbox.socket",
     "quant-research-save.socket",

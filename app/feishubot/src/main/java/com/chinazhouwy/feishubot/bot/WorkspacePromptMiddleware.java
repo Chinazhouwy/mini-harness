@@ -1,5 +1,6 @@
 package com.chinazhouwy.feishubot.bot;
 
+import com.chinazhouwy.feishubot.tool.GeminiIntent;
 import io.agentscope.core.agent.Agent;
 import io.agentscope.core.agent.RuntimeContext;
 import io.agentscope.core.middleware.MiddlewareBase;
@@ -42,10 +43,13 @@ public final class WorkspacePromptMiddleware implements MiddlewareBase {
         }
         return Mono.fromSupplier(() -> {
             String profilePrompt = workspace.systemPrompt(target.botId(), target.chatId());
-            if (currentPrompt == null || currentPrompt.isBlank()) {
-                return profilePrompt;
-            }
-            return profilePrompt.isBlank() ? currentPrompt : profilePrompt + "\n\n" + currentPrompt;
+            String prompt = currentPrompt == null || currentPrompt.isBlank() ? profilePrompt
+                    : profilePrompt.isBlank() ? currentPrompt : profilePrompt + "\n\n" + currentPrompt;
+            var intent = ctx.get(GeminiIntent.Kind.class);
+            if (intent == null) return prompt;
+            return prompt + "\n\n本轮真实路由（优先于历史推测）：" + GeminiIntent.channelReport(intent)
+                    + " 分类=" + intent + "。不要把缺少独立审核工具说成通道故障。排查服务用 server_status，"
+                    + "清单可能不全。量化沙箱只用于公开行情计算，不可探查宿主机、凭据或服务。";
         });
     }
 }

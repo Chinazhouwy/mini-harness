@@ -1,5 +1,9 @@
 # 主应用架构与设计取舍
 
+## 2027-01-02 R-013 Gemini 通道诊断
+
+GeminiIntent 校验响应模型和分类。FeishuBotListener 直接处理通道自检，聊天路径用 RuntimeContext 传递分类结果，WorkspacePromptMiddleware 在本轮提供真实路由说明。quant_inspect 只读清单加入两个 socket。
+
 ## 2027-01-02 R-013 云端 Gemini 意图识别
 
 FeishuBotListener 鉴权并优先处理控制命令，GeminiIntent 调用原 quant-gemini.sock 的 intent 分支。只接受固定分类标签。STATUS 查本人进度，BACKTEST 经代码及否定语检查后进入 StudyJobService。EXPLORE 和 FOLLOWUP 带任务提示交给原聊天助手，CHAT 保留普通问答。提示不改变聊天工具权限。自然语言分类发生在普通消息去重后，尚未入队时崩溃不保证恢复。

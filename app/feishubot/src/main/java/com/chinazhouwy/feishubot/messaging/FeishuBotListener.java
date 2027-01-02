@@ -260,6 +260,7 @@ public class FeishuBotListener {
 
             boolean status = StudyJobService.isStatusQuery(text);
             Kind intent = Kind.CHAT;
+            boolean classified = false;
             if (intentRouter != null && !directStudy && !status
                     && isBoundOwnerPrivateChat(chatId, message.getChatType(), openId)) {
                 if (StudyJobService.containsSensitiveAccountInput(text)) {
@@ -273,7 +274,12 @@ public class FeishuBotListener {
                 try (var ignored = sender.typing(messageId)) {
                     intent = intentRouter.classify(text);
                 }
+                classified = true;
                 log.info("飞书意图 messageId={} intent={}", messageId, intent);
+                if (GeminiIntent.isChannelCheck(text)) {
+                    sender.sendText(chatId, GeminiIntent.channelReport(intent));
+                    return;
+                }
                 if (intent == Kind.UNAVAILABLE && (hasEtfCode(text)
                         || text.matches("(?s).*(研究|回测|验证|试试|试跑|策略|进度|继续).*"))) {
                     sender.sendText(chatId, "暂时无法识别意图，未新建任务。可发「研究进度」或「自定义回测 + ETF代码和规则」。");
@@ -316,6 +322,11 @@ public class FeishuBotListener {
 
             long start = System.nanoTime();
             var traceContext = aiReplyService.newContext(chatId, messageId);
+            if (classified) {
+                traceContext.put(Kind.class, intent);
+                eventStore.appEvent(traceContext, "INTENT_CLASSIFIED", intent == Kind.UNAVAILABLE ? "FAILED" : "OK",
+                        "gemini-helium-high", intent.name());
+            }
             eventStore.appEvent(traceContext, "MESSAGE_RECEIVED", "START", "feishu", LogSanitizer.preview(text, 120));
             String answer;
             try (var ignored = sender.typing(messageId)) {

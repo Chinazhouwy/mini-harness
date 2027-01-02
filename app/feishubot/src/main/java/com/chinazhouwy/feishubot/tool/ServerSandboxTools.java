@@ -234,7 +234,7 @@ public final class ServerSandboxTools {
 
         JsonNode units = root.path("units");
         if (units.isArray() && !units.isEmpty()) {
-            out.append("\n### 关键服务与定时任务状态\n");
+            out.append("\n### 关键服务与定时任务状态（仅列白名单，未列出不代表停服，监听不代表推理成功）\n");
             for (JsonNode u : units) {
                 out.append("- `").append(u.path("unit").asText("-")).append("`：")
                         .append(u.path("active").asText("-")).append("/")
