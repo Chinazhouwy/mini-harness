@@ -36,6 +36,15 @@ class StudyTests(unittest.TestCase):
                 q.study('我的持仓 512890')
             send.assert_not_called()
 
+    @patch('quant_gemini.subprocess.run')
+    def test_intent_uses_separate_model_and_short_timeout(self, run):
+        run.return_value.returncode = 0
+        run.return_value.stdout = json.dumps({'event':'result','result':{'response':'EXPLORE'}})
+        result = quant_gemini.plan('研究红利拥挤度', intent=True)
+        self.assertEqual(result, {'ok':True,'model':'gemini-helium-high','text':'EXPLORE'})
+        self.assertIn('gemini-helium-high', run.call_args.args[0])
+        self.assertLess(run.call_args.kwargs['timeout'], 30)
+
     def test_unrelated_formula(self):
         p=dict(series='',nav_lag=0,factors={'ratio':'price / mean(prices,window)'},buy='ratio < 0.91')
         self.assertIn('ratio < 0.91', q.compile_signal(p))

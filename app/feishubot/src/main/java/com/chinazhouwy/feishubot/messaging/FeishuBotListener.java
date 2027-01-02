@@ -4,6 +4,8 @@ import com.chinazhouwy.feishubot.ProjectPaths;
 import com.chinazhouwy.feishubot.bot.PortfolioReview;
 import com.chinazhouwy.feishubot.bot.AiReplyService;
 import com.chinazhouwy.feishubot.bot.ReplyModelMiddleware;
+import com.chinazhouwy.feishubot.tool.GeminiIntent;
+import com.chinazhouwy.feishubot.tool.GeminiIntent.Kind;
 import com.chinazhouwy.feishubot.tool.QuantResearchTool;
 import com.chinazhouwy.feishubot.monitor.AgentEventStore;
 import com.chinazhouwy.feishubot.monitor.LogSanitizer;
@@ -56,6 +58,7 @@ public class FeishuBotListener {
     private final MarketObservationService observationService;
     private final PortfolioReview review;
     private final StudyJobService studyJobService;
+    private final GeminiIntent intentRouter;
     private final boolean wsEnabled;
     private final ExecutorService workers;
     private final com.lark.oapi.ws.Client wsClient;
@@ -67,7 +70,7 @@ public class FeishuBotListener {
                              FeishuMessageDedupStore dedupStore,
                              FeishuAccessGuard accessGuard,
                              boolean wsEnabled) {
-        this(credentials, sender, aiReplyService, eventStore, dedupStore, accessGuard, null, null, null, wsEnabled);
+        this(credentials, sender, aiReplyService, eventStore, dedupStore, accessGuard, null, null, null, null, wsEnabled);
     }
 
     public FeishuBotListener(AppCredentials credentials,
@@ -80,7 +83,7 @@ public class FeishuBotListener {
                              PortfolioReview review,
                              boolean wsEnabled) {
         this(credentials, sender, aiReplyService, eventStore, dedupStore, accessGuard,
-                observationService, review, null, wsEnabled);
+                observationService, review, null, null, wsEnabled);
     }
 
     @Autowired
@@ -93,6 +96,7 @@ public class FeishuBotListener {
                              MarketObservationService observationService,
                              PortfolioReview review,
                              StudyJobService studyJobService,
+                             GeminiIntent intentRouter,
                              @Value("${feishu.ws.enabled:true}") boolean wsEnabled) {
         this.credentials = credentials;
         this.sender = sender;
@@ -103,6 +107,7 @@ public class FeishuBotListener {
         this.observationService = observationService;
         this.review = review;
         this.studyJobService = studyJobService;
+        this.intentRouter = intentRouter;
         this.wsEnabled = wsEnabled;
 
         ThreadFactory workerFactory = Thread.ofVirtual().name("feishu-ai-worker-", 0).factory();
@@ -205,8 +210,9 @@ public class FeishuBotListener {
                 return;
             }
             // 直接研究使用任务表唯一键去重，避免先写去重表、崩溃后再也无法登记任务。
+            boolean directStudy = isStudyRequest(text);
             boolean durableStudy = studyJobService != null && credentials.boundChatId() != null
-                    && !PortfolioLedger.accepts(text.strip()) && isStudyRequest(text);
+                    && !PortfolioLedger.accepts(text.strip()) && directStudy;
             if (!durableStudy && !dedupStore.tryClaim(messageId, chatId)) {
                 log.info("忽略重复投递的飞书消息 messageId={} chatId={}", messageId, LogSanitizer.maskId(chatId));
                 return;
@@ -252,8 +258,29 @@ public class FeishuBotListener {
                 return;
             }
 
-            // 本人绑定私聊查询「研究进度」：纯 SQLite 只读，零模型调用，不触发 Typing。
-            if (credentials.boundChatId() != null && StudyJobService.isStatusQuery(text)) {
+            boolean status = StudyJobService.isStatusQuery(text);
+            Kind intent = Kind.CHAT;
+            if (intentRouter != null && !directStudy && !status
+                    && isBoundOwnerPrivateChat(chatId, message.getChatType(), openId)) {
+                if (StudyJobService.containsSensitiveAccountInput(text)) {
+                    sender.sendText(chatId, "含疑似个人信息，未转发模型。查账请发「最新持仓」，公开研究请去掉账户和个人明细。");
+                    return;
+                }
+                if (text.length() > 10000) {
+                    sender.sendText(chatId, "消息超过 10000 字，请精简后重发。");
+                    return;
+                }
+                try (var ignored = sender.typing(messageId)) {
+                    intent = intentRouter.classify(text);
+                }
+                log.info("飞书意图 messageId={} intent={}", messageId, intent);
+                if (intent == Kind.UNAVAILABLE && (hasEtfCode(text)
+                        || text.matches("(?s).*(研究|回测|验证|试试|试跑|策略|进度|继续).*"))) {
+                    sender.sendText(chatId, "暂时无法识别意图，未新建任务。可发「研究进度」或「自定义回测 + ETF代码和规则」。");
+                    return;
+                }
+            }
+            if (credentials.boundChatId() != null && (status || intent == Kind.STATUS)) {
                 if (!isBoundOwnerPrivateChat(chatId, message.getChatType(), openId)) {
                     log.warn("拒绝非绑定本人私聊查询研究进度 openId={} chatId={}",
                             LogSanitizer.maskId(openId), LogSanitizer.maskId(chatId));
@@ -269,7 +296,8 @@ public class FeishuBotListener {
             }
 
             // R-011：仅已绑定本人私聊的直接研究路径改为异步持久任务；普通聊天、持仓与定时不动。
-            boolean study = credentials.boundChatId() != null && isStudyRequest(text);
+            boolean study = credentials.boundChatId() != null && (directStudy
+                    || (intent == Kind.BACKTEST && hasEtfCode(text) && !discussionOnly(text)));
             if (study) {
                 if (!isBoundOwnerPrivateChat(chatId, message.getChatType(), openId)) {
                     log.warn("拒绝非绑定本人私聊发起直接研究 openId={} chatId={}",
@@ -304,7 +332,13 @@ public class FeishuBotListener {
                         eventStore.appEvent(traceContext, "TOOL_CALL_DETAIL", "FAILED", "quant_study", answer);
                     }
                 } else {
-                    answer = aiReplyService.reply(chatId, text, traceContext);
+                    String request = switch (intent) {
+                        case EXPLORE -> "请用可用工具查证公开资料，说明证据和缺口。未登记回测，不要自行启动回测。用户原话：\n" + text;
+                        case FOLLOWUP -> "仅依据已有上下文续答，指代不明时请澄清，不新建任务。用户原话：\n" + text;
+                        case BACKTEST -> "只讨论方案，不启动回测。若缺标的或规则，指出缺失项。用户原话：\n" + text;
+                        default -> text;
+                    };
+                    answer = aiReplyService.reply(chatId, request, traceContext);
                 }
             } catch (RuntimeException failure) {
                 Throwable cause = failure;
@@ -341,10 +375,19 @@ public class FeishuBotListener {
                 && credentials.ownerOpenId().equals(openId);
     }
 
+    private static boolean hasEtfCode(String text) {
+        return text.matches("(?s).*(?<![0-9])[0-9]{6}(?![0-9]).*");
+    }
+
+    private static boolean discussionOnly(String text) {
+        return text.matches("(?s).*((?:不要|不用|(?<!分)别|不想|无需|不做|先不|不跑|不必).{0,8}(?:回测|试跑|验证|研究|测试|执行|跑)|只讨论|只讲|仅讨论|只聊|举例|暂停|取消).*");
+    }
+
     static boolean isStudyRequest(String text) {
+        if (discussionOnly(text) || !hasEtfCode(text)) return false;
         String request = text.strip();
         return request.startsWith("自主研究") || request.startsWith("自定义回测")
-                || (request.contains("回测方案") && request.matches("(?s).*\\d{6}.*")
+                || (request.contains("回测方案")
                     && (request.contains("试试") || request.contains("帮我") || request.contains("执行")));
     }
 

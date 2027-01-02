@@ -1,5 +1,9 @@
 # 主应用架构与设计取舍
 
+## 2027-01-02 R-013 云端 Gemini 意图识别
+
+FeishuBotListener 鉴权并优先处理控制命令，GeminiIntent 调用原 quant-gemini.sock 的 intent 分支。只接受固定分类标签。STATUS 查本人进度，BACKTEST 经代码及否定语检查后进入 StudyJobService。EXPLORE 和 FOLLOWUP 带任务提示交给原聊天助手，CHAT 保留普通问答。提示不改变聊天工具权限。自然语言分类发生在普通消息去重后，尚未入队时崩溃不保证恢复。
+
 ## 2027-01-02 R-012 云端 Gemini 研究规划
 
 quant-study → 私有 Unix 套接字 → quant-gemini@.service → agy-cloud。按请求启动，独立系统用户。研究服务验证计划、编译受限表达式后沿用原沙箱和保存服务。见 [任务模型](TASK_MODELS.md)。

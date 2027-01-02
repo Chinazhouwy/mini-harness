@@ -4,6 +4,8 @@ import com.chinazhouwy.feishubot.bot.AiReplyService;
 import com.chinazhouwy.feishubot.monitor.AgentEventStore;
 import com.chinazhouwy.feishubot.persistence.SqliteDatabase;
 import com.chinazhouwy.feishubot.study.StudyJobService;
+import com.chinazhouwy.feishubot.tool.GeminiIntent;
+import com.chinazhouwy.feishubot.tool.GeminiIntent.Kind;
 import com.chinazhouwy.feishubot.tool.QuantResearchTool.StudyReply;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lark.oapi.service.im.v1.model.EventMessage;
@@ -68,11 +70,13 @@ class FeishuStudyRoutingTest {
                     eventStore.newContext("main:" + inv.getArgument(0), inv.getArgument(1)));
             when(aiReply.reply(anyString(), anyString(), any(RuntimeContext.class))).thenReturn("普通聊天回复");
 
+            GeminiIntent router = mock(GeminiIntent.class);
+            when(router.classify(anyString())).thenReturn(Kind.CHAT);
             FeishuBotListener listener = new FeishuBotListener(
                     BOUND_CREDS, sender, aiReply, eventStore,
                     new FeishuMessageDedupStore(db, 7),
                     new FeishuAccessGuard(Set.of(OWNER)),
-                    null, null, studyService, false);
+                    null, null, studyService, router, false);
 
             // 1) 发起直接研究 -> 走异步持久任务并立即回执，不调用普通聊天 AI
             P2MessageReceiveV1 studyEvent = messageEvent("om_study_1", CHAT, "p2p", OWNER, "自主研究 512890 60日均线策略");
@@ -119,11 +123,45 @@ class FeishuStudyRoutingTest {
             listener.handleMessage(messageEvent("om_bad_3", CHAT, "p2p", "ou_other", "研究进度"));
             assertThat(sent).hasSize(5);
 
+            verify(router, never()).classify(anyString());
             // 7) 普通聊天完全保持原路径
             listener.handleMessage(messageEvent("om_chat_1", CHAT, "p2p", OWNER, "你好，今天市场怎么样？"));
             verify(aiReply).reply(anyString(), anyString(), any());
             assertThat(sent).hasSize(6);
             assertThat(sent.get(5).text()).isEqualTo("普通聊天回复");
+            String natural = "用历史数据试试512890跌破20日均线5%买入，看收益";
+            when(router.classify(natural)).thenReturn(Kind.BACKTEST);
+            var event = messageEvent("om_natural", CHAT, "p2p", OWNER, natural);
+            listener.handleMessage(event);
+            listener.handleMessage(event);
+            verify(router).classify(natural);
+            assertThat(studyService.store().findByMessageId("om_natural")).isPresent();
+            assertThat(sent).hasSize(7);
+            when(router.classify("刚才研究跑完没")).thenReturn(Kind.STATUS);
+            listener.handleMessage(messageEvent("om_q", CHAT, "p2p", OWNER, "刚才研究跑完没"));
+            assertThat(sent.getLast().text()).contains("最近研究进度");
+
+            String secret = "请验一下我的持仓和账户余额";
+            listener.handleMessage(messageEvent("om_private", CHAT, "p2p", OWNER, secret));
+            verify(router, never()).classify(secret);
+            assertThat(sent.getLast().text()).contains("未转发模型");
+
+            when(router.classify(anyString())).thenReturn(Kind.BACKTEST);
+            for (String input : List.of("不要回测512890，只讲原理", "试试这个策略", "查看1234567")) {
+                listener.handleMessage(messageEvent("om_guard"+input.length(), CHAT, "p2p", OWNER, input));
+                assertThat(studyService.store().findByMessageId("om_guard"+input.length())).isEmpty();
+                assertThat(sent.getLast().text()).isEqualTo("普通聊天回复");
+            }
+            when(router.classify("帮我查证红利拥挤度")).thenReturn(Kind.EXPLORE);
+            listener.handleMessage(messageEvent("om_explore", CHAT, "p2p", OWNER, "帮我查证红利拥挤度"));
+            verify(aiReply).reply(anyString(), org.mockito.ArgumentMatchers.contains("查证公开资料"), any());
+            when(router.classify("继续")).thenReturn(Kind.FOLLOWUP);
+            listener.handleMessage(messageEvent("om_continue", CHAT, "p2p", OWNER, "继续"));
+            verify(aiReply).reply(anyString(), org.mockito.ArgumentMatchers.contains("仅依据已有上下文"), any());
+            when(router.classify(anyString())).thenReturn(Kind.UNAVAILABLE);
+            listener.handleMessage(messageEvent("om_fail", CHAT, "p2p", OWNER, natural));
+            assertThat(sent.getLast().text()).contains("未新建任务");
+            assertThat(studyService.store().findByMessageId("om_fail")).isEmpty();
             listener.stop();
         }
     }
@@ -149,11 +187,13 @@ class FeishuStudyRoutingTest {
                     eventStore.newContext("main:" + inv.getArgument(0), inv.getArgument(1)));
             when(aiReply.reply(anyString(), anyString(), any(RuntimeContext.class))).thenReturn("未绑定走普通聊天");
 
+            GeminiIntent router = mock(GeminiIntent.class);
+            when(router.classify(anyString())).thenReturn(Kind.CHAT);
             FeishuBotListener listener = new FeishuBotListener(
                     unbound, sender, aiReply, eventStore,
                     new FeishuMessageDedupStore(db, 7),
                     new FeishuAccessGuard(Set.of()),
-                    null, null, studyService, false);
+                    null, null, studyService, router, false);
 
             listener.handleMessage(messageEvent("om_u_1", "oc_any", "p2p", "ou_any", "自主研究 512890 60日均线"));
             verify(aiReply).reply(anyString(), anyString(), any());

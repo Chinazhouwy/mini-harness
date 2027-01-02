@@ -1,5 +1,9 @@
 # 进度与验收记录
 
+## 2027-01-02 R-013 云端 Gemini 意图识别
+
+隔离云端套接字用 Gemini Helium High 验证定义、查证假设、试跑规则、查询进度、续问和否定执行六条，均符合预期，耗时 7.0 至 8.9 秒。Java clean verify 73 项通过，1 项可选长轮次跳过。Python 35 项通过。飞书入口为模拟事件，未对真实聊天发消息。
+
 ## 2027-01-02 R-012 云端 Gemini 研究规划
 
 腾讯云发布 ce5b62c-20270102150131。Maven 离线 clean verify 73 项通过，跳过可选长轮次 1 项。deploy/scripts 下 python -m unittest discover 34 项通过。
