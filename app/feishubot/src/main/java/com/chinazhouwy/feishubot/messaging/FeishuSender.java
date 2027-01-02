@@ -2,6 +2,11 @@ package com.chinazhouwy.feishubot.messaging;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.lark.oapi.Client;
+import com.lark.oapi.service.im.v1.resource.MessageReaction;
+import com.lark.oapi.service.im.v1.model.CreateMessageReactionReq;
+import com.lark.oapi.service.im.v1.model.CreateMessageReactionReqBody;
+import com.lark.oapi.service.im.v1.model.DeleteMessageReactionReq;
+import com.lark.oapi.service.im.v1.model.Emoji;
 import com.lark.oapi.service.im.v1.enums.MsgTypeEnum;
 import com.lark.oapi.service.im.v1.enums.ReceiveIdTypeEnum;
 import com.lark.oapi.service.im.v1.model.CreateMessageReq;
@@ -28,22 +33,56 @@ public final class FeishuSender {
     private static final Pattern LEADING_BOT_PREFIX = Pattern.compile("^【[^】]{1,16}】\\s*");
     private static final Pattern BOLD_WITH_PADDING = Pattern.compile("\\*\\*\\s*([^\\n*]+?)\\s*\\*\\*");
 
+    private final MessageReaction reactions;
     private final Delivery delivery;
     private final RawDelivery rawDelivery;
 
     public FeishuSender(Client client) {
         Objects.requireNonNull(client, "client 不能为空");
+        this.reactions = client.im().v1().messageReaction();
         this.delivery = (chatId, text) -> sendViaClient(client, chatId, text);
         this.rawDelivery = (chatId, msgType, content, uuid) -> sendRawViaClient(client, chatId, msgType, content, uuid);
     }
 
     /** 离线测试可直接注入记录器，无需 mock 飞书 SDK 或发真实网络请求。 */
     public FeishuSender(Delivery delivery) {
+        this(delivery, null);
+    }
+
+    FeishuSender(Delivery delivery, MessageReaction reactions) {
+        this.reactions = reactions;
         this.delivery = Objects.requireNonNull(delivery, "delivery 不能为空");
         this.rawDelivery = (chatId, msgType, content, uuid) -> {
             delivery.send(chatId, content);
             return "test-msg-" + (uuid == null ? UUID.randomUUID() : uuid);
         };
+    }
+
+    /** Tie the native typing reaction to one inbound message, never to a whole chat. */
+    AutoCloseable typing(String messageId) {
+        if (reactions == null) return null;
+        try {
+            var result = reactions.create(CreateMessageReactionReq.newBuilder().messageId(messageId)
+                    .createMessageReactionReqBody(CreateMessageReactionReqBody.newBuilder()
+                            .reactionType(Emoji.newBuilder().emojiType("Typing").build()).build()).build());
+            if (!result.success()) {
+                log.warn("飞书运行标识添加失败 code={}", result.getCode());
+                return null;
+            }
+            String id = result.getData().getReactionId();
+            return () -> {
+                try {
+                    var removed = reactions.delete(DeleteMessageReactionReq.newBuilder()
+                            .messageId(messageId).reactionId(id).build());
+                    if (!removed.success()) log.warn("飞书运行标识撤回失败 code={}", removed.getCode());
+                } catch (Exception e) {
+                    log.warn("飞书运行标识撤回异常 {}", e.getClass().getSimpleName());
+                }
+            };
+        } catch (Exception e) {
+            log.warn("飞书运行标识添加异常 {}", e.getClass().getSimpleName());
+            return null;
+        }
     }
 
     public void sendText(String chatId, String text) throws Exception {

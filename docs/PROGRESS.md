@@ -131,3 +131,6 @@ Java clean verify 56 项，deploy/scripts 目录 unittest discover 19 项通过�
 
 ## R-008
 本地 56 项 Java 与 20 项 Python 测试通过。用户侧邮件收取及附件解密留在本机。重放既有对账单未重复入库。云端行情试算成功，非平台自动登录。
+
+## R-009 飞书运行标识
+飞书本人原消息的 Typing 表情已通过真实接口添加、查询及撤回。Java clean verify 56 项通过，离线测试含去重、权限、正常撤回、模拟超时撤回和通知。未重放用户任务。

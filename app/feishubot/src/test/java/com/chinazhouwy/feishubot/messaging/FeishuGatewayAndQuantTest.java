@@ -50,6 +50,11 @@ import java.util.concurrent.atomic.AtomicInteger;
 import java.nio.file.Files;
 import java.security.MessageDigest;
 import java.util.HexFormat;
+import com.lark.oapi.service.im.v1.resource.MessageReaction;
+import com.lark.oapi.service.im.v1.model.CreateMessageReactionResp;
+import com.lark.oapi.service.im.v1.model.CreateMessageReactionRespBody;
+import com.lark.oapi.service.im.v1.model.DeleteMessageReactionResp;
+import static org.mockito.Mockito.*;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
@@ -235,12 +240,14 @@ class FeishuGatewayAndQuantTest {
     }
 
     @Test
-    void listenerBlocksUnauthorizedSenderAndDeduplicatesMessageOffline() {
+    void listenerBlocksUnauthorizedSenderAndDeduplicatesMessageOffline() throws Exception {
         AtomicInteger modelCalls = new AtomicInteger();
         Model stub = new Model() {
             @Override
             public Flux<ChatResponse> stream(List<io.agentscope.core.message.Msg> m, List<ToolSchema> t, GenerateOptions o) {
-                modelCalls.incrementAndGet();
+                if (modelCalls.incrementAndGet() > 1) {
+                    return Flux.error(new IllegalStateException("timeout", new java.util.concurrent.TimeoutException()));
+                }
                 return Flux.just(ChatResponse.builder().content(List.of(TextBlock.builder().text("pong").build())).build());
             }
             @Override
@@ -255,7 +262,17 @@ class FeishuGatewayAndQuantTest {
             AgentWorkspace workspace = new AgentWorkspace(tempDir.resolve("l-ws"));
             AgentFactory factory = new AgentFactory(stub, stateStore, new FeishuTools(tempDir.resolve("l-home")),
                     new DeepSeekWebTools(""), new ScheduleTaskTool(scheduler), null, eventStore, workspace);
-            FeishuSender sender = new FeishuSender((c, txt) -> delivered.add(c + ":" + txt));
+            MessageReaction reactions = mock(MessageReaction.class);
+            var created = mock(CreateMessageReactionResp.class);
+            var body = mock(CreateMessageReactionRespBody.class);
+            when(body.getReactionId()).thenReturn("reaction");
+            when(created.getData()).thenReturn(body);
+            when(created.success()).thenReturn(true);
+            when(reactions.create(any())).thenReturn(created);
+            var deleted = mock(DeleteMessageReactionResp.class);
+            when(deleted.success()).thenReturn(true);
+            when(reactions.delete(any())).thenReturn(deleted);
+            FeishuSender sender = new FeishuSender((c, txt) -> delivered.add(c + ":" + txt), reactions);
             AiReplyService replyService = new AiReplyService(factory, new BotRegistry(), eventStore,
                     scheduler, sender, null, coordinator);
             FeishuMessageDedupStore dedup = new FeishuMessageDedupStore(db, 7);
@@ -281,6 +298,13 @@ class FeishuGatewayAndQuantTest {
                 listener.handleMessage(buildEvent("om_ledger", "oc_1", "ou_owner", "持仓帮助"));
                 assertThat(delivered.get(1)).contains("记成交");
                 assertThat(modelCalls.get()).isEqualTo(1);
+                verify(reactions).create(argThat(r -> r.getMessageId().equals("om_2")
+                        && "Typing".equals(r.getCreateMessageReactionReqBody().getReactionType().getEmojiType())));
+                verify(reactions).delete(argThat(r -> r.getMessageId().equals("om_2") && r.getReactionId().equals("reaction")));
+                listener.handleMessage(buildEvent("om_timeout", "oc_1", "ou_owner", "继续"));
+                assertThat(delivered.get(2)).contains("超时", "已停止");
+                verify(reactions).delete(argThat(r -> r.getMessageId().equals("om_timeout")));
+                verify(reactions,times(2)).create(any());
             } finally {
                 listener.stop();
                 replyService.close();

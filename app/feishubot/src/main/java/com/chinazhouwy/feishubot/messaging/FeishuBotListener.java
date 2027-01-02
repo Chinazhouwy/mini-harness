@@ -200,7 +200,7 @@ public class FeishuBotListener {
                     if (PortfolioLedger.isReview(command)) {
                         var report = ledger.report(command);
                         String answer;
-                        try {
+                        try (var ignored = sender.typing(messageId)) {
                             answer = report.bands().isEmpty() ? "" : review.review(report.bands()) + "\n\n";
                         } catch (RuntimeException e) {
                             log.warn("匿名持仓分析未完成 {}", e.getClass().getSimpleName());
@@ -237,19 +237,33 @@ public class FeishuBotListener {
             eventStore.appEvent(traceContext, "MESSAGE_RECEIVED", "START", "feishu", LogSanitizer.preview(text, 120));
             boolean study = credentials.boundChatId() != null && isStudyRequest(text);
             String answer;
-            if (study) {
-                eventStore.appEvent(traceContext, "TOOL_CALL_DETAIL", "START", "quant_study", "公开策略研究");
-                try {
-                    var result = QuantResearchTool.runStudy(text);
-                    answer = result.text();
-                    ReplyModelMiddleware.recordGo(traceContext, result.model());
-                    eventStore.appEvent(traceContext, "TOOL_CALL_DETAIL", "SUCCESS", "quant_study", "回测已保存");
-                } catch (java.io.IOException e) {
-                    answer = "研究未完成，未换用其他策略。" + LogSanitizer.redactSecrets(e.getMessage());
-                    eventStore.appEvent(traceContext, "TOOL_CALL_DETAIL", "FAILED", "quant_study", answer);
+            try (var ignored = sender.typing(messageId)) {
+                if (study) {
+                    eventStore.appEvent(traceContext, "TOOL_CALL_DETAIL", "START", "quant_study", "公开策略研究");
+                    try {
+                        var result = QuantResearchTool.runStudy(text);
+                        answer = result.text();
+                        ReplyModelMiddleware.recordGo(traceContext, result.model());
+                        eventStore.appEvent(traceContext, "TOOL_CALL_DETAIL", "SUCCESS", "quant_study", "回测已保存");
+                    } catch (java.io.IOException e) {
+                        answer = "研究未完成，未换用其他策略。" + LogSanitizer.redactSecrets(e.getMessage());
+                        eventStore.appEvent(traceContext, "TOOL_CALL_DETAIL", "FAILED", "quant_study", answer);
+                    }
+                } else {
+                    answer = aiReplyService.reply(chatId, text, traceContext);
                 }
-            } else {
-                answer = aiReplyService.reply(chatId, text, traceContext);
+            } catch (RuntimeException failure) {
+                Throwable cause = failure;
+                while (cause.getCause() != null && !(cause instanceof java.util.concurrent.TimeoutException)) {
+                    cause = cause.getCause();
+                }
+                String notice = cause instanceof java.util.concurrent.TimeoutException
+                        ? "⏱ 本轮处理超时，已停止，未自动重试。"
+                        : "本轮处理失败，已停止，未自动重试。";
+                log.warn("飞书回合异常结束 {}", failure.getClass().getSimpleName());
+                sender.sendText(chatId, notice);
+                eventStore.appEvent(traceContext, "MESSAGE_SENT", "OK", "feishu", notice);
+                return;
             }
             long latencyMs = (System.nanoTime() - start) / 1_000_000;
             log.info("AI 回复完成 messageId={} chatId={} elapsedMs={} replyLen={}",
