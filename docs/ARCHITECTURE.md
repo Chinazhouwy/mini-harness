@@ -81,3 +81,5 @@ FeishuBotListener 验证绑定私聊和本人后在模型调用前处理 Portfol
 portfolio-marks.timer 北京时间 08:15、22:15 重估。外部行情接口仅查询公开代码。daily_marks 按估算日、平台、户别、代码、份额类别保存，写入前复查底表，保留行情日和持仓日。本人私聊「分析我的持仓」「分析持仓 支付宝」走隔离的聊天模型，不给工具、记忆、原始问题或原始仓位，先算匿名风险分档，返回时再拼接私有事实。查「最新估值」「每日估值 YYYY-MM-DD」不调用模型。
 
 R-009 FeishuSender 按 message_id 申请 Typing，按返回的 reaction_id 撤回。监听器使用 try-with-resources 覆盖排队与处理，表情接口失败仅记录告警。
+
+R-010 在过滤出最终结果之前用 Reactor timeout 观察原始 Agent 事件，聊天另有总时限；沿用原订阅、会话锁和 Typing。备用首包未到时才可重试一次。

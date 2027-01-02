@@ -56,3 +56,6 @@ AgentScope Java 2.1.0-beta2。AiReplyService 通过 Reactor Context 把回合状
 回测题要求识别盘中未知的 ETF 收盘、尚未公告的净值、未发生的美国收盘、复权和现金分红重复计算，同时保留次日开盘成交。3500 tokens 补测 MiniMax M4 low 通过，Flash Fast low、GLM 5.3 low、DeepSeek Pro high 均未通过。不同档位与预算的结果不得直接归因于模型能力。研究优先使用 MiniMax，Kimi 留给故障替补。若研究结论存在分歧仍需人工复核。
 
 本地 OpenCode 的默认工作和编程使用 Go GLM 5.3 high，规划用 Go MiniMax M4 high，标题和摘要用 Go Flash Fast high。已实测 build 和 plan 新会话的提供方、模型、档位。旧会话、插件及项目显式配置可覆盖全局选择。未更改账户超额付费选项。参考 [OpenCode 模型档位](https://opencode.ai/docs/models/) 和 [Go 套餐](https://opencode.ai/console/go)。
+
+## R-010 长聊天处理
+聊天与子 Agent 请求首次切换到备用后，备用首包最多等 30 秒。若首包前超时，仅重试该推理一次，仍最多等 30 秒。主请求首包上限 45 秒。失败请求可能单独计费。一旦收到流式事件，不重放推理或工具。聊天连续两分钟无 Agent 事件时取消，单次最多十分钟，定时任务仍最多两分钟。

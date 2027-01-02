@@ -258,8 +258,8 @@ public class FeishuBotListener {
                     cause = cause.getCause();
                 }
                 String notice = cause instanceof java.util.concurrent.TimeoutException
-                        ? "⏱ 本轮处理超时，已停止，未自动重试。"
-                        : "本轮处理失败，已停止，未自动重试。";
+                        ? "⏱ 本轮处理超时，已停止，未重跑整轮。"
+                        : "本轮处理失败，已停止，未重跑整轮。";
                 log.warn("飞书回合异常结束 {}", failure.getClass().getSimpleName());
                 sender.sendText(chatId, notice);
                 eventStore.appEvent(traceContext, "MESSAGE_SENT", "OK", "feishu", notice);

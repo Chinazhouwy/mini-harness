@@ -37,7 +37,8 @@ import java.util.concurrent.atomic.AtomicBoolean;
 @Service
 public class AiReplyService implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(AiReplyService.class);
-    private static final Duration REPLY_TIMEOUT = Duration.ofMinutes(2);
+    private static final Duration IDLE_TIMEOUT = Duration.ofMinutes(2);
+    private static final Duration CHAT_LIMIT = Duration.ofMinutes(10);
 
     private final AgentFactory agentFactory;
     private final BotRegistry botRegistry;
@@ -168,7 +169,9 @@ public class AiReplyService implements AutoCloseable {
             SchedTask scheduled = context.get(SchedTask.class);
             var turn = new TaskModel.Turn(scheduled == null ? "" : scheduled.taskId(),
                     java.util.concurrent.ConcurrentHashMap.newKeySet());
+            // Time silence between raw events, including child-agent progress, before filtering to the final reply.
             String answer = agent.streamEvents(userText, context)
+                    .timeout(IDLE_TIMEOUT)
                     .doOnNext(event -> {
                         if (event instanceof ExceedMaxItersEvent limit) context.put(ExceedMaxItersEvent.class, limit);
                         eventStore.agentEvent(context, event);
@@ -178,7 +181,7 @@ public class AiReplyService implements AutoCloseable {
                     .filter(result -> result != null && result.getTextContent() != null)
                     .map(result -> result.getTextContent())
                     .contextWrite(ctx -> ctx.put(TaskModel.Turn.class, turn).put(RuntimeContext.class, context))
-                    .blockLast(REPLY_TIMEOUT);
+                    .blockLast(entryKind == AgentFactory.EntryKind.CHAT ? CHAT_LIMIT : IDLE_TIMEOUT);
             String text = answer == null || answer.isBlank() ? "（模型返回了空回复）" : sources.appendTo(answer);
             boolean limited = context.get(ExceedMaxItersEvent.class) != null;
             if (limited) {

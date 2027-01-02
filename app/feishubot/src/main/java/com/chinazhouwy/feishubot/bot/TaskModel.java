@@ -50,7 +50,7 @@ record TaskModel(Task task, Model primary, Model backup, Duration firstToken,
     private Flux<ChatResponse> request(List<Msg> messages, List<ToolSchema> tools,
                                        GenerateOptions options, Turn turn) {
         if (turn != null && turn.switched().contains(task)) {
-            return backup.stream(messages, tools, options);
+            return backupRequest(messages, tools, options);
         }
         return Flux.defer(() -> primary.stream(messages, tools, options))
                 .timeout(Mono.delay(firstToken), ignored -> Mono.never())
@@ -59,7 +59,23 @@ record TaskModel(Task task, Model primary, Model backup, Duration firstToken,
                     if (turn != null) turn.switched().add(task);
                     log.warn("model_failover task={} primary={} backup={} cause={}", task,
                             getModelName(), backup.getModelName(), first.getThrowable().getClass().getSimpleName());
-                    return backup.stream(messages, tools, options);
+                    return backupRequest(messages, tools, options);
+                });
+    }
+
+    // Retry only a stalled first response. Never resubscribe to a tool or to a partially emitted answer.
+    private Flux<ChatResponse> backupRequest(List<Msg> messages, List<ToolSchema> tools, GenerateOptions options) {
+        Flux<ChatResponse> call = Flux.defer(() -> backup.stream(messages, tools, options));
+        if (task != Task.CHAT && task != Task.SUBAGENT) return call;
+        // Leave room for the retry inside the 120 s idle window (45 + 30 + 30).
+        Duration wait = firstToken.compareTo(Duration.ofSeconds(30)) > 0 ? Duration.ofSeconds(30) : firstToken;
+        return call.timeout(Mono.delay(wait), ignored -> Mono.never())
+                .switchOnFirst((first, stream) -> {
+                    if (!first.isOnError() || !(first.getThrowable() instanceof TimeoutException
+                            || first.getThrowable() instanceof SocketTimeoutException
+                            || first.getThrowable() instanceof HttpTimeoutException)) return stream;
+                    log.warn("model_retry_before_first_chunk task={} backup={}", task, backup.getModelName());
+                    return call.timeout(Mono.delay(wait), ignored -> Mono.never());
                 });
     }
 

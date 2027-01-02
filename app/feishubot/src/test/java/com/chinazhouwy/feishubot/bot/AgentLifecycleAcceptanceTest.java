@@ -163,6 +163,21 @@ class AgentLifecycleAcceptanceTest {
     }
 
     @Test
+    @org.junit.jupiter.api.condition.EnabledIfSystemProperty(named = "longTurn", matches = "true")
+    void activeResearchCanCrossTwoMinutesWithoutRepeatingTools() {
+        AtomicInteger calls = new AtomicInteger();
+        StubModel model = new StubModel((messages, tools) -> calls.incrementAndGet() == 1
+                ? toolCallResponse("probe", "list_tools", Map.of()).delaySubscription(Duration.ofSeconds(104))
+                : textResponse("已完成").delaySubscription(Duration.ofSeconds(20)));
+        try (HarnessEnv env = newEnv(model, null, 4, Duration.ofSeconds(10))) {
+            var service = env.replyService();
+            assertThat(service.reply("chat_long", "研究", service.newContext("chat_long", "long-1")))
+                    .contains("已完成");
+            assertThat(calls.get()).isEqualTo(2);
+        }
+    }
+
+    @Test
     void iterationLimitMarksOnlyTheInterruptedTurn() {
         AtomicInteger count = new AtomicInteger();
         StubModel model = new StubModel((messages, tools) -> count.incrementAndGet() <= 10

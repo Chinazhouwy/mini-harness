@@ -134,3 +134,6 @@ Java clean verify 56 项，deploy/scripts 目录 unittest discover 19 项通过�
 
 ## R-009 飞书运行标识
 飞书本人原消息的 Typing 表情已通过真实接口添加、查询及撤回。Java clean verify 56 项通过，离线测试含去重、权限、正常撤回、模拟超时撤回和通知。未重放用户任务。
+
+## R-010 长回合继续执行
+Java clean verify -DlongTurn=true 59 项通过。使用真实 SDK 与模拟模型，首步等待 104 秒再调用一次工具，第二步等待 20 秒后返回。覆盖首包前备用超时有限重试、部分输出后禁止重放。

@@ -36,6 +36,23 @@ class TaskModelTest {
         verify(backup).stream(null,null,null);
     }
 
+    @Test void stalledBackupRetriesOnlyThePendingInference() {
+        var shortRoute = new TaskModel(Task.CHAT, primary, backup, Duration.ofMillis(60));
+        when(primary.stream(null,null,null)).thenReturn(Flux.error(http(503)));
+        when(backup.stream(null,null,null)).thenReturn(Flux.never(),Flux.just(chunk));
+        assertSame(chunk, shortRoute.stream(null,null,null).blockLast(Duration.ofSeconds(2)));
+        verify(primary).stream(null,null,null);
+        verify(backup,times(2)).stream(null,null,null);
+    }
+
+    @Test void partialBackupCannotReplay() {
+        when(primary.stream(null,null,null)).thenReturn(Flux.error(http(503)));
+        var error = new java.net.SocketTimeoutException();
+        when(backup.stream(null,null,null)).thenReturn(Flux.just(chunk).concatWith(Flux.error(error)));
+        assertThrows(RuntimeException.class, () -> route.stream(null,null,null).blockLast());
+        verify(backup).stream(null,null,null);
+    }
+
     @Test void noReplayAfterFirstChunk() {
         var error = http(503);
         when(primary.stream(null,null,null)).thenReturn(Flux.just(chunk).concatWith(Flux.error(error)));
