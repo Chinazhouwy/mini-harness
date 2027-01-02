@@ -320,7 +320,35 @@ public final class SqliteDatabase implements AutoCloseable {
                 updated_at       INTEGER NOT NULL
             )
             """,
-            "CREATE INDEX IF NOT EXISTS idx_reminder_item_states_day ON reminder_item_states (chat_id, day)"
+            "CREATE INDEX IF NOT EXISTS idx_reminder_item_states_day ON reminder_item_states (chat_id, day)",
+            """
+            CREATE TABLE IF NOT EXISTS study_jobs (
+                job_id             TEXT PRIMARY KEY,
+                message_id         TEXT NOT NULL UNIQUE,
+                chat_id            TEXT NOT NULL,
+                owner_open_id      TEXT NOT NULL,
+                idea               TEXT NOT NULL,
+                status             TEXT NOT NULL,
+                lease_epoch        INTEGER NOT NULL DEFAULT 0,
+                lease_owner        TEXT,
+                lease_until_ms     INTEGER NOT NULL DEFAULT 0,
+                run_attempts       INTEGER NOT NULL DEFAULT 0,
+                max_run_attempts   INTEGER NOT NULL DEFAULT 3,
+                send_attempts      INTEGER NOT NULL DEFAULT 0,
+                max_send_attempts  INTEGER NOT NULL DEFAULT 5,
+                next_run_at_ms     INTEGER NOT NULL,
+                result_model       TEXT,
+                result_text        TEXT,
+                delivery_uuid      TEXT NOT NULL,
+                user_notice        TEXT,
+                last_error_code    TEXT,
+                created_at_ms      INTEGER NOT NULL,
+                updated_at_ms      INTEGER NOT NULL,
+                finished_at_ms     INTEGER
+            )
+            """,
+            "CREATE INDEX IF NOT EXISTS idx_study_jobs_poll ON study_jobs (status, next_run_at_ms, lease_until_ms)",
+            "CREATE INDEX IF NOT EXISTS idx_study_jobs_chat_recent ON study_jobs (chat_id, owner_open_id, created_at_ms DESC)"
         };
         try (Statement st = conn.createStatement()) {
             for (String ddl : statements) {

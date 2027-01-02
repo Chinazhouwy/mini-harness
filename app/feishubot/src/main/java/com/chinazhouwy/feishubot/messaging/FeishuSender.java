@@ -16,6 +16,7 @@ import com.lark.oapi.service.im.v1.model.ext.MessageText;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
@@ -35,12 +36,14 @@ public final class FeishuSender {
 
     private final MessageReaction reactions;
     private final Delivery delivery;
+    private final IdempotentDelivery idempotentDelivery;
     private final RawDelivery rawDelivery;
 
     public FeishuSender(Client client) {
         Objects.requireNonNull(client, "client 不能为空");
         this.reactions = client.im().v1().messageReaction();
-        this.delivery = (chatId, text) -> sendViaClient(client, chatId, text);
+        this.delivery = (chatId, text) -> sendViaClient(client, chatId, text, null);
+        this.idempotentDelivery = (chatId, text, uuid) -> sendViaClient(client, chatId, text, uuid);
         this.rawDelivery = (chatId, msgType, content, uuid) -> sendRawViaClient(client, chatId, msgType, content, uuid);
     }
 
@@ -52,14 +55,34 @@ public final class FeishuSender {
     FeishuSender(Delivery delivery, MessageReaction reactions) {
         this.reactions = reactions;
         this.delivery = Objects.requireNonNull(delivery, "delivery 不能为空");
+        this.idempotentDelivery = (chatId, text, uuid) -> delivery.send(chatId, text);
         this.rawDelivery = (chatId, msgType, content, uuid) -> {
             delivery.send(chatId, content);
             return "test-msg-" + (uuid == null ? UUID.randomUUID() : uuid);
         };
     }
 
+    private FeishuSender(IdempotentDelivery idempotentDelivery, MessageReaction reactions) {
+        this.reactions = reactions;
+        this.idempotentDelivery = Objects.requireNonNull(idempotentDelivery, "delivery 不能为空");
+        this.delivery = (chatId, text) -> idempotentDelivery.send(chatId, text, null);
+        this.rawDelivery = (chatId, msgType, content, uuid) -> {
+            idempotentDelivery.send(chatId, content, uuid);
+            return "test-msg-" + (uuid == null ? UUID.randomUUID() : uuid);
+        };
+    }
+
+    /** 离线测试可注入支持幂等 UUID 观测的发送替身（可选注入 Typing 反应替身）。 */
+    public static FeishuSender withIdempotentDelivery(IdempotentDelivery delivery) {
+        return new FeishuSender(delivery, null);
+    }
+
+    public static FeishuSender withIdempotentDelivery(IdempotentDelivery delivery, MessageReaction reactions) {
+        return new FeishuSender(delivery, reactions);
+    }
+
     /** Tie the native typing reaction to one inbound message, never to a whole chat. */
-    AutoCloseable typing(String messageId) {
+    public AutoCloseable typing(String messageId) {
         if (reactions == null) return null;
         try {
             var result = reactions.create(CreateMessageReactionReq.newBuilder().messageId(messageId)
@@ -88,6 +111,12 @@ public final class FeishuSender {
     public void sendText(String chatId, String text) throws Exception {
         String safeText = text == null || text.isBlank() ? "（空消息）" : text;
         delivery.send(chatId, safeText);
+    }
+
+    /** 带稳定飞书幂等 UUID 发送卡片/文本消息，重试时传相同 UUID 避免重复投递。 */
+    public void sendText(String chatId, String text, String idempotencyUuid) throws Exception {
+        String safeText = text == null || text.isBlank() ? "（空消息）" : text;
+        idempotentDelivery.send(chatId, safeText, idempotencyUuid);
     }
 
     /** 发送原始交互卡片 JSON 并返回飞书 message_id（用于卡片回调溯源登记）。 */
@@ -136,21 +165,27 @@ public final class FeishuSender {
         }
     }
 
-    private static void sendViaClient(Client client, String chatId, String safeText) throws Exception {
+    private static void sendViaClient(Client client, String chatId, String safeText, String idempotencyUuid)
+            throws Exception {
+        String effectiveUuid = (idempotencyUuid == null || idempotencyUuid.isBlank()) ? null : idempotencyUuid;
+        String textUuid = effectiveUuid;
         if (safeText.length() <= MAX_CARD_MARKDOWN_CHARS) {
             String cardJson = buildCardJson(safeText);
-            CreateMessageResp cardResp = createMessage(client, chatId, MsgTypeEnum.MSG_TYPE_INTERACTIVE, cardJson);
+            CreateMessageResp cardResp = createMessage(client, chatId, MsgTypeEnum.MSG_TYPE_INTERACTIVE, cardJson, effectiveUuid);
             if (cardResp != null && cardResp.success()) {
                 return;
             }
             String code = cardResp == null ? "null" : String.valueOf(cardResp.getCode());
             String msg = cardResp == null ? "null response" : cardResp.getMsg();
             log.warn("飞书交互卡片发送失败（code={}, msg={}），自动降级为纯文本", code, msg);
+            if (effectiveUuid != null) {
+                textUuid = UUID.nameUUIDFromBytes((effectiveUuid + ":text").getBytes(StandardCharsets.UTF_8)).toString();
+            }
         }
         String content = MessageText.newBuilder()
                 .text(FeishuMessageCodec.escapeJsonString(safeText))
                 .build();
-        CreateMessageResp resp = createMessage(client, chatId, MsgTypeEnum.MSG_TYPE_TEXT, content);
+        CreateMessageResp resp = createMessage(client, chatId, MsgTypeEnum.MSG_TYPE_TEXT, content, textUuid);
         if (resp == null || !resp.success()) {
             String code = resp == null ? "null" : String.valueOf(resp.getCode());
             String msg = resp == null ? "null response" : resp.getMsg();
@@ -169,11 +204,6 @@ public final class FeishuSender {
             throw new IllegalStateException("飞书发送消息失败 code=" + code + ", msg=" + msg + ", requestId=" + requestId);
         }
         return resp.getData() == null ? "" : resp.getData().getMessageId();
-    }
-
-    private static CreateMessageResp createMessage(Client client, String chatId, MsgTypeEnum type, String content)
-            throws Exception {
-        return createMessage(client, chatId, type, content, null);
     }
 
     private static CreateMessageResp createMessage(Client client, String chatId, MsgTypeEnum type,
@@ -195,6 +225,11 @@ public final class FeishuSender {
     @FunctionalInterface
     public interface Delivery {
         void send(String chatId, String text) throws Exception;
+    }
+
+    @FunctionalInterface
+    public interface IdempotentDelivery {
+        void send(String chatId, String text, String idempotencyUuid) throws Exception;
     }
 
     @FunctionalInterface

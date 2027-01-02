@@ -2,6 +2,7 @@ package com.chinazhouwy.feishubot.tool;
 
 import com.chinazhouwy.feishubot.bot.ChatTarget;
 import com.chinazhouwy.feishubot.config.ModelConfig;
+import com.fasterxml.jackson.core.JsonProcessingException;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.agentscope.core.agent.RuntimeContext;
@@ -98,12 +99,65 @@ public final class QuantResearchTool {
 
     public record StudyReply(String model, String text) {}
 
+    /** 研究服务执行失败异常；仅当 {@link #retryable()} 为 {@code true} 时表示临时错误允许有限重试。 */
+    public static final class StudyException extends IOException {
+        private final boolean retryable;
+
+        public StudyException(String message, boolean retryable) {
+            super(message);
+            this.retryable = retryable;
+        }
+
+        public StudyException(String message, boolean retryable, Throwable cause) {
+            super(message, cause);
+            this.retryable = retryable;
+        }
+
+        public boolean retryable() {
+            return retryable;
+        }
+    }
+
     public static StudyReply runStudy(String idea) throws IOException {
-        var data = UnixJsonClient.call(Path.of("/run/quant-study.sock"), Map.of("idea", idea));
-        if (!data.path("ok").asBoolean()) throw new IOException(data.path("error").asText("无有效结果"));
+        return runStudy(Path.of("/run/quant-study.sock"), idea, null);
+    }
+
+    public static StudyReply runStudy(String idea, String jobId) throws IOException {
+        if (jobId == null || !jobId.matches("[0-9a-f]{32}")) {
+            throw new IllegalArgumentException("jobId 必须为 32 位小写十六进制");
+        }
+        return runStudy(Path.of("/run/quant-study.sock"), idea, jobId);
+    }
+
+    static StudyReply runStudy(Path socketPath, String idea, String jobId) throws IOException {
+        if (idea == null || idea.isBlank()) {
+            throw new IllegalArgumentException("idea 不能为空");
+        }
+        if (jobId != null && !jobId.matches("[0-9a-f]{32}")) {
+            throw new IllegalArgumentException("jobId 必须为 32 位小写十六进制");
+        }
+        Map<String, Object> req = new LinkedHashMap<>();
+        req.put("idea", idea);
+        if (jobId != null) {
+            req.put("job_id", jobId);
+        }
+        JsonNode data;
+        try {
+            data = UnixJsonClient.call(socketPath, req);
+        } catch (JsonProcessingException e) {
+            throw new StudyException("研究服务返回格式错误", false, e);
+        } catch (IOException e) {
+            String msg = e.getMessage() == null ? "" : e.getMessage();
+            boolean retryable = !msg.contains("非 JSON 对象") && !msg.contains("响应超过上限");
+            throw new StudyException(msg.isEmpty() ? "研究服务通信失败" : msg, retryable, e);
+        }
+        if (!data.path("ok").asBoolean(false)) {
+            boolean retryable = data.path("retryable").isBoolean() && data.path("retryable").asBoolean();
+            throw new StudyException(data.path("error").asText("无有效结果"), retryable);
+        }
         var plan = data.path("plan");
         var rows = data.path("results");
-        if (!rows.isArray() || rows.isEmpty()) throw new IOException("没有有效的研究记录");
+        if (!rows.isArray() || rows.isEmpty()) throw new StudyException("没有有效的研究记录", false);
         StringBuilder text = new StringBuilder("**自主研究 · 历史模拟，不参与排名**\n");
         text.append(rows.get(0).path("start").asText()).append(" 至 ").append(rows.get(0).path("end").asText())
                 .append("，每组 ").append(plan.path("capital").asInt()).append(" 元，冷却 ")
@@ -125,7 +179,7 @@ public final class QuantResearchTool {
                     .append("\n编号 ").append(row.path("id").asText()).append("\n");
         }
         String model = data.path("model").asText();
-        if (!model.matches("[A-Za-z0-9._-]{1,80}")) throw new IOException("研究结果缺少有效模型标识");
+        if (!model.matches("[A-Za-z0-9._-]{1,80}")) throw new StudyException("研究结果缺少有效模型标识", false);
         return new StudyReply(model, text.append("\n原工作台 → 策略管理 → 规则与来源，查看代码和逐笔明细。").toString());
     }
 

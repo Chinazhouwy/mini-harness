@@ -34,7 +34,7 @@ public final class ReplyModelMiddleware implements MiddlewareBase {
         context.put(Label.class, new Label(goLabel(model)));
     }
 
-    static String goLabel(String model) {
+    public static String goLabel(String model) {
         String name = switch (model) {
             case "deepseek-v4.1-flash" -> "DeepSeek V4.1 Flash";
             case "deepseek-v4.1-flash-fast" -> "DeepSeek V4.1 Flash Fast";
@@ -45,6 +45,11 @@ public final class ReplyModelMiddleware implements MiddlewareBase {
             default -> model;
         };
         return "OpenCode Go · " + name;
+    }
+
+    public static String formatGo(String model, String answer) {
+        String safe = answer == null ? "" : answer.replaceFirst("^【[^】]{1,16}】", "");
+        return "模型 · " + goLabel(model) + "\n──────────\n" + safe;
     }
 
     public static String format(RuntimeContext context, String answer) {

@@ -1,5 +1,9 @@
 # 主应用架构与设计取舍
 
+## 2027-01-02 R-011 飞书异步研究
+
+FeishuBotListener 在普通消息去重前区分直接研究。StudyJobStore 以消息唯一键登记 SQLite。StudyJobService 单消费者，提交唤醒并每分钟扫描。执行租约 120 秒并续租，发送租约 45 秒，按租约代次隔离旧写入。研究最多 3 次，结果先落库再用稳定 UUID 最多发送 5 次。跨飞书去重窗口不能保证只送一次。quant_study.py 在 /var/lib/quant-study-jobs/jobs 加锁并原子保存计划和每组结果，核验输入及数据版本，按固定 request_id 请求原有保存服务。数据变更需重新发起。
+
 ## R-005 主备路由
 
 [配置、切换与验收](TASK_MODELS.md)。飞书接收运行于腾讯云，量化由 quant-idea 和 quant-study 分别执行。下面的 R-004 为历史设计。
