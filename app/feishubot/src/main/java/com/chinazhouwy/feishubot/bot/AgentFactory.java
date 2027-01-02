@@ -156,7 +156,7 @@ public class AgentFactory implements AutoCloseable {
                 .flushBeforeCompact(false)
                 .build();
 
-        ReActAgent agent = ReActAgent.builder()
+        var builder = ReActAgent.builder()
                 .name(bot.id() + (entryKind == EntryKind.SCHEDULED ? "-scheduled" : ""))
                 .model(model)
                 .toolkit(toolkit)
@@ -168,8 +168,12 @@ public class AgentFactory implements AutoCloseable {
                 .middleware(new RepeatedFailureGuard())
                 .middleware(new ModelRequestLogMiddleware())
                 .middleware(new ReplyModelMiddleware())
-                .middleware(eventStore.middleware())
-                .build();
+                .middleware(eventStore.middleware());
+        if (entryKind == EntryKind.CHAT) {
+            // AgentScope 仅接受正整数。聊天由 AiReplyService 的空闲和总时限约束。
+            builder.maxIters(Integer.MAX_VALUE);
+        }
+        ReActAgent agent = builder.build();
         createdCount.incrementAndGet();
         log.info("已装配并缓存复用 Agent botId={} entry={} tools={}",
                 bot.id(), entryKind, toolkit.getToolSchemas().size());

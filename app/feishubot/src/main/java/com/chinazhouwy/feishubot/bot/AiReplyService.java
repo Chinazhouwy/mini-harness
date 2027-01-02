@@ -38,7 +38,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class AiReplyService implements AutoCloseable {
     private static final Logger log = LoggerFactory.getLogger(AiReplyService.class);
     private static final Duration IDLE_TIMEOUT = Duration.ofMinutes(2);
-    private static final Duration CHAT_LIMIT = Duration.ofMinutes(10);
+    private static final Duration CHAT_LIMIT = Duration.ofMinutes(20);
 
     private final AgentFactory agentFactory;
     private final BotRegistry botRegistry;

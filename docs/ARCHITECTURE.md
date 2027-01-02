@@ -1,5 +1,9 @@
 # 主应用架构与设计取舍
 
+## 2027-01-02 R-014 长对话执行时限
+
+AgentScope 2.1.0-beta2 的 ReActAgent.Builder 默认 maxIters=10，要求正整数。AgentFactory 仅给 CHAT 设 Integer.MAX_VALUE，实际由 AiReplyService 的 timeout 和 blockLast 限时。每轮仍执行原中间件，调用次数增加会增加用量。不会自动重放已中止的历史任务。
+
 ## 2027-01-02 R-013 Gemini 通道诊断
 
 GeminiIntent 校验响应模型和分类。FeishuBotListener 直接处理通道自检，聊天路径用 RuntimeContext 传递分类结果，WorkspacePromptMiddleware 在本轮提供真实路由说明。quant_inspect 只读清单加入两个 socket。
