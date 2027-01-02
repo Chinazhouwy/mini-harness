@@ -4,7 +4,7 @@
 Invoked by systemd socket activation (quant-sandbox@.service) with:
 - DynamicUser=yes, PrivateNetwork=yes, ProtectSystem=strict, PrivateTmp=yes
 - BindReadOnlyPaths=/var/lib/quant-history15:/data/quant-history15
-- MemoryMax=512M, CPUQuota=150%, TasksMax=32, RuntimeMaxSec=45
+- MemoryMax=512M, CPUQuota=150%, TasksMax=32, RuntimeMaxSec=100
 - No credentials, no LLM keys, no host sockets, no write access to production state.
 
 Hardening guarantees:
@@ -32,7 +32,7 @@ MAX_CODE_CHARS = 24_000
 MAX_CAPTURE_BYTES = 16 * 1024
 MAX_STREAM_DRAIN_BYTES = 2 * 1024 * 1024
 MIN_TIMEOUT_SEC = 3
-MAX_TIMEOUT_SEC = 35
+MAX_TIMEOUT_SEC = 85
 DEFAULT_TIMEOUT_SEC = 25
 
 

@@ -32,5 +32,5 @@ SystemCallErrorNumber=EPERM
 MemoryMax=512M
 CPUQuota=150%
 TasksMax=32
-RuntimeMaxSec=45
+RuntimeMaxSec=100
 ExecStart=/opt/quantlab/research-v1/.venv/bin/python -I -B /opt/miniharness-feishubot/scripts/quant_sandbox.py

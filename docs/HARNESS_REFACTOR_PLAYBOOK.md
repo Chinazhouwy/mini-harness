@@ -157,7 +157,7 @@
   - `SocketUser=quant-feishu`、`SocketMode=0600`、`DynamicUser=yes`、`PrivateNetwork=yes`、`BindReadOnlyPaths=/var/lib/quant-history15:/data/quant-history15`；
   - 仅接受确定性 JSON 操作 `{"op":"status"}`（白名单服务 + CPU/RAM/Disk）与 `{"op":"catalog","query":"..."}`（`history15.json` 总览 + Parquet 元数据/列名/起止日期检索），**无任意代码执行、无密钥**。
 - **离线隔离 Python 沙箱套接字**（`deploy/quant-sandbox.socket` + `deploy/quant-sandbox@.service` + `deploy/scripts/quant_sandbox.py`）：
-  - 每次执行由 systemd 按需派生全新临时实例：`DynamicUser=yes`、`PrivateNetwork=yes`、`ProtectSystem=strict`、`ProtectHome=yes`、`PrivateTmp=yes`、`CapabilityBoundingSet=`、`SystemCallFilter`、`InaccessiblePaths` 屏蔽全部密钥目录与宿主机套接字、`MemoryMax=512M`、`CPUQuota=150%`、`TasksMax=32`、`RuntimeMaxSec=45`；
+  - 每次执行由 systemd 按需派生全新临时实例：`DynamicUser=yes`、`PrivateNetwork=yes`、`ProtectSystem=strict`、`ProtectHome=yes`、`PrivateTmp=yes`、`CapabilityBoundingSet=`、`SystemCallFilter`、`InaccessiblePaths` 屏蔽全部密钥目录与宿主机套接字、`MemoryMax=512M`、`CPUQuota=150%`、`TasksMax=32`、`RuntimeMaxSec=100`；
   - 仅只读挂载 `/data/quant-history15`，预装 `/opt/quantlab/research-v1/.venv`（`numpy`/`pandas`/`pyarrow`/`duckdb`），Python 子进程再叠加 `-I -B`、`RLIMIT_CPU`、`RLIMIT_FSIZE=16MiB`、`RLIMIT_NOFILE=128`。
 - **Java 21 接入层**：
   - `UnixJsonClient`（原生 `UnixDomainSocketAddress` + 1 MiB 响应体上限）与 `ServerSandboxTools`（`sealed interface SandboxOutcome` + 模式匹配 `switch`），新增 `server_status`、`quant_data_catalog`、`quant_python_sandbox` 三个只读工具，仅在 `AgentFactory` 的 `CHAT` 入口注册（`SCHEDULED` 入口结构级隐藏）。

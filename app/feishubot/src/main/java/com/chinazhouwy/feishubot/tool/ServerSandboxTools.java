@@ -30,7 +30,7 @@ public final class ServerSandboxTools {
     private static final Logger log = LoggerFactory.getLogger(ServerSandboxTools.class);
     private static final int MAX_CODE_CHARS = 24_000;
     private static final int MIN_TIMEOUT_SEC = 3;
-    private static final int MAX_TIMEOUT_SEC = 35;
+    private static final int REVIEWED_TIMEOUT_SEC = 85;
     private static final int DEFAULT_TIMEOUT_SEC = 25;
 
     private final JsonTransport inspectTransport;
@@ -109,11 +109,11 @@ public final class ServerSandboxTools {
     }
 
     @Tool(name = "quant_python_sandbox", readOnly = true,
-            description = "在隔离的离线无网 Python 3.11 沙箱中执行自定义量化研究与历史回测脚本。环境特点：只读挂载本地历史行情目录 /data/quant-history15（环境变量 QUANT_DATA_DIR，含 etf/*.parquet、etf/*.factors、fund/*.parquet、stock/*.parquet 等），预装 numpy/pandas/pyarrow/duckdb；完全断网、无任何密钥、内存上限 512MB、默认超时 25 秒（最大 35 秒）。仅用于历史数据模拟研究，请打印简洁清晰的结构化统计结果。探索策略时合并试算，预留最后两轮复跑完整信号和保存支持的规则，未获保存回执须说明未保存。ETF factors 第三和第四列为累计份额倍数和累计现金，按相邻比值和差额处理。仅用信号时已公开的数据，收盘信号最早下个交易时点成交，对照同成本持有。")
+            description = "在隔离的离线无网 Python 3.11 沙箱中执行自定义量化研究与历史回测脚本。环境特点：只读挂载本地历史行情目录 /data/quant-history15（环境变量 QUANT_DATA_DIR，含 etf/*.parquet、etf/*.factors、fund/*.parquet、stock/*.parquet 等），预装 numpy/pandas/pyarrow/duckdb；完全断网、无任何密钥、内存上限 512MB、普通脚本默认 25 秒、最长 35 秒；审核通过的研究脚本默认及最长 85 秒。每次都是全新环境，/tmp 等文件不能跨调用复用，请在同一脚本内完成检验。仅用于历史数据模拟研究，请打印简洁清晰的结构化统计结果。探索策略时合并试算，复跑完整信号并保存，未获保存回执须说明未保存。ETF factors 第三和第四列为累计份额倍数和累计现金，按相邻比值和差额处理。仅用信号时已公开的数据，收盘信号最早下个交易时点成交，对照同成本持有。")
     public ToolResultBlock runPythonSandbox(RuntimeContext ctx,
             @ToolParam(name = "code", description = "要执行的 Python 3 脚本正文（最多 24000 字符），用 print 输出核心回测指标与校验摘要")
                     String code,
-            @ToolParam(name = "timeout_sec", description = "可选超时秒数，范围 3~35，默认 25", required = false)
+            @ToolParam(name = "timeout_sec", description = "可选超时秒数，普通 3~35，审核通过 3~85，完整检验可省略", required = false)
                     Integer timeoutSec) {
         var verdict = ctx.get(ResearchReview.Verdict.class);
         if (ResearchReview.required(ctx) && (verdict == null || !verdict.accepted())) {
@@ -128,9 +128,10 @@ public final class ServerSandboxTools {
         if (code.length() > MAX_CODE_CHARS) {
             return ToolResultBlock.error("Python 脚本过长（最多 " + MAX_CODE_CHARS + " 字符）。");
         }
+        int maxSeconds = verdict == null ? 35 : REVIEWED_TIMEOUT_SEC;
         int effectiveTimeout = timeoutSec == null
-                ? DEFAULT_TIMEOUT_SEC
-                : Math.max(MIN_TIMEOUT_SEC, Math.min(MAX_TIMEOUT_SEC, timeoutSec));
+                ? (verdict == null ? DEFAULT_TIMEOUT_SEC : REVIEWED_TIMEOUT_SEC)
+                : Math.max(MIN_TIMEOUT_SEC, Math.min(maxSeconds, timeoutSec));
         try {
             Map<String, Object> req = new LinkedHashMap<>();
             req.put("code", code);
@@ -141,8 +142,10 @@ public final class ServerSandboxTools {
                 case SandboxOutcome.Completed c -> {
                     if (verdict != null && verdict.accepted()) {
                         ctx.put(Experiment.class, new Experiment(verdict, code));
+                        ctx.put("research.unsaved", true);
                     }
-                    yield ToolResultBlock.success(formatSandboxCompleted(c));
+                    yield ToolResultBlock.success(formatSandboxCompleted(c) + (verdict == null ? "" :
+                            "\n若已得到检验结果，立即 quant_save_note 保存后再换假设。仅检查文件结构不保存。"));
                 }
                 case SandboxOutcome.TimedOut t -> ToolResultBlock.error(formatSandboxTimedOut(t));
                 case SandboxOutcome.Failed f -> ToolResultBlock.error(formatSandboxFailed(f));
@@ -164,7 +167,8 @@ public final class ServerSandboxTools {
             @ToolParam(name = "summary", description = "真实检验结果与结论，最多2000字") String summary,
             @ToolParam(name = "limitations", description = "局限、反证或后续假设，最多1500字") String risks) {
         var experiment = ctx.get(Experiment.class);
-        if (experiment == null || experiment.verdict() != ctx.get(ResearchReview.Verdict.class)) {
+        if (!Boolean.TRUE.equals(ctx.get("research.unsaved")) || experiment == null
+                || experiment.verdict() != ctx.get(ResearchReview.Verdict.class)) {
             return ToolResultBlock.error("请先用 quant_review 通过审核，再成功执行本轮沙箱检验。");
         }
         if (researchSaveTransport == null) return ToolResultBlock.error("未配置研究保存服务。");
@@ -178,6 +182,7 @@ public final class ServerSandboxTools {
             if (!result.path("ok").asBoolean() || !id.matches("[a-f0-9]{24}")) {
                 return ToolResultBlock.error("研究笔记保存未确认：" + result.path("error").asText("缺少回执"));
             }
+            ctx.put("research.unsaved", false);
             return ToolResultBlock.success("已保存原策略管理页 #research，研究笔记不计分，runId=" + id);
         } catch (Exception e) {
             return ToolResultBlock.error("研究保存未确认，请核对管理页：" + e.getClass().getSimpleName());
@@ -224,6 +229,7 @@ public final class ServerSandboxTools {
             if (!resp.path("ok").asBoolean(false)) {
                 return ToolResultBlock.error("策略研究结果校验/计分/落库失败：" + resp.path("error").asText("未知错误"));
             }
+            ctx.put("research.unsaved", false);
             JsonNode st = resp.path("strategy");
             JsonNode hd = resp.path("hold");
             JsonNode effRules = resp.path("effective_rules");

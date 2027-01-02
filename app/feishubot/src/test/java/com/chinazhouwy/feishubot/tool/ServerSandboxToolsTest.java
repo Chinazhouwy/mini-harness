@@ -27,9 +27,12 @@ class ServerSandboxToolsTest {
     @Test
     void researchNeedsRealApprovalAndSuccessfulCodeInSameTurn() {
         var saved = new AtomicReference<java.util.Map<String, Object>>();
-        var tools = new ServerSandboxTools(null, req -> JSON.readTree("""
+        var tools = new ServerSandboxTools(null, req -> {
+            assertThat(req.get("timeout_sec")).isEqualTo(85);
+            return JSON.readTree("""
                 {"ok":true,"exit_code":0,"timed_out":false,"duration_ms":30,"stdout":"42","stderr":""}
-                """), req -> {
+                """);
+        }, req -> {
             saved.set(req);
             return JSON.readTree("{\"ok\":true,\"run_id\":\"abcdef0123456789abcdef01\"}");
         });
@@ -40,20 +43,23 @@ class ServerSandboxToolsTest {
                     .put("text", decision.get());
         });
         ctx.put(GeminiIntent.Kind.class, GeminiIntent.Kind.EXPLORE);
-        assertThat(tools.runPythonSandbox(ctx, "print(42)", 5).getState()).isEqualTo(ToolResultState.ERROR);
-        assertThat(reviewer.review(ctx, "融资余额").getOutput().toString()).contains("REVISE");
-        assertThat(tools.runPythonSandbox(ctx, "print(42)", 5).getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(tools.runPythonSandbox(ctx, "print(42)", null).getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(reviewer.review(ctx, "融资余额", null).getOutput().toString()).contains("REVISE");
+        assertThat(tools.runPythonSandbox(ctx, "print(42)", null).getState()).isEqualTo(ToolResultState.ERROR);
         assertThat(tools.saveResearchRecord(ctx, "{}").getState()).isEqualTo(ToolResultState.ERROR);
         decision.set("ACCEPT 已控制波动率");
-        reviewer.review(ctx, "控制波动率");
-        assertThat(tools.runPythonSandbox(ctx, "print(42)", 5).getState()).isEqualTo(ToolResultState.SUCCESS);
+        reviewer.review(ctx, "控制波动率", null);
+        assertThat(tools.runPythonSandbox(ctx, "print(42)", null).getState()).isEqualTo(ToolResultState.SUCCESS);
+        assertThat(reviewer.review(ctx, "替代假设", null).getOutput().toString()).contains("尚未收到保存回执");
         assertThat(tools.saveNote(ctx, "测试", "2024-01-01", "2025-01-01", "行情", "结果", "限制")
                 .getState()).isEqualTo(ToolResultState.SUCCESS);
         assertThat(saved.get()).containsEntry("code", "print(42)").containsEntry("logic", decision.get() + "\n审核模型 gemini-4-neon-xhigh");
+        assertThat(tools.saveNote(ctx, "重复", "2024-01-01", "2025-01-01", "行情", "结果", "限制")
+                .getState()).isEqualTo(ToolResultState.ERROR);
         var next = RuntimeContext.builder().sessionId("test").build();
         next.put(GeminiIntent.Kind.class, GeminiIntent.Kind.EXPLORE);
         assertThat(tools.runPythonSandbox(next, "print(42)", 5).getState()).isEqualTo(ToolResultState.ERROR);
-        assertThat(reviewer.review(ctx, "我的持仓").getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(reviewer.review(ctx, "我的持仓", null).getState()).isEqualTo(ToolResultState.ERROR);
         assertThat(tools.saveNote(ctx, "测试", "2024-01-01", "2025-01-01", "行情", "结果", "限制")
                 .getState()).isEqualTo(ToolResultState.ERROR);
     }
@@ -68,7 +74,7 @@ class ServerSandboxToolsTest {
             return JSON.createObjectNode().put("ok", true).put("model", "gemini-helium-high")
                     .put("text", "ACCEPT 仅作检验");
         });
-        assertThat(reviewer.review(ctx, "公开因子").getOutput().toString()).contains("gemini-helium-high");
+        assertThat(reviewer.review(ctx, "公开因子", null).getOutput().toString()).contains("gemini-helium-high");
         assertThat(ctx.get(ResearchReview.Verdict.class).accepted()).isTrue();
     }
 
@@ -76,11 +82,11 @@ class ServerSandboxToolsTest {
     void wrongModelOrEmptyReviewNeverGrantsApproval() {
         var reviewer = new ResearchReview(req -> JSON.createObjectNode().put("ok", true)
                 .put("model", "gemini-helium-high").put("text", "ACCEPT 分类"));
-        assertThat(reviewer.review(ctx, "公开研究").getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(reviewer.review(ctx, "公开研究", null).getState()).isEqualTo(ToolResultState.ERROR);
         assertThat(ctx.get(ResearchReview.Verdict.class).accepted()).isFalse();
         var empty = new ResearchReview(req -> JSON.createObjectNode().put("ok", true)
                 .put("model", "gemini-4-neon-xhigh").put("text", "ACCEPT"));
-        assertThat(empty.review(ctx, "公开研究").getState()).isEqualTo(ToolResultState.ERROR);
+        assertThat(empty.review(ctx, "公开研究", null).getState()).isEqualTo(ToolResultState.ERROR);
     }
 
     @TempDir

@@ -2,6 +2,8 @@
 
 ## 2027-01-02 R-015 研究审核与因子笔记
 
+云端隔离消息回放中，备用 Helium High 退回后再接受了修改的设计，DeepSeek 自动修复索引、超时和只读数组问题后跑出诊断结果。发现更换假设前可能漏存前一反证，已添加未保存检查及重复保存测试。
+
 本地 Java clean verify -DlongTurn=true 76 项通过。补齐正式保存入口审核检查、调整继续指令后常规 verify 75 项通过，长时项默认跳过。Python unittest discover -s deploy/scripts 37 项通过。云端首次回放 Neon 85 秒超时，已加独立备用审核，常规 Java 76 通过、1 长时跳过，Python 38 通过。
 
 ## 2027-01-02 R-014 长对话执行时限

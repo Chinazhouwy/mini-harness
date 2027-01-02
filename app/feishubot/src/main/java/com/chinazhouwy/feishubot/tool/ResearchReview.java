@@ -25,7 +25,12 @@ public final class ResearchReview {
 
     @Tool(name = "quant_review", description = "把脱敏的公开研究设计送 Gemini Neon XHigh 独立审核，服务不可用时自动改用 Helium High。REVISE 后修正再送，ACCEPT 仅表示设计可试验。")
     public ToolResultBlock review(RuntimeContext ctx,
-            @ToolParam(name = "proposal", description = "仅公开假设、样本和时点、因子、基准、反证标准及上轮修改。禁止个人信息、原聊天、账号或凭据。") String proposal) {
+            @ToolParam(name = "proposal", description = "仅公开假设、样本和时点、因子、基准、反证标准及上轮修改。禁止个人信息、原聊天、账号或凭据。") String proposal,
+            @ToolParam(name = "probe_only", description = "仅当上次脚本只检查数据格式，没有检验结论时才填 true", required = false) Boolean probeOnly) {
+        if (Boolean.TRUE.equals(ctx.get("research.unsaved")) && !Boolean.TRUE.equals(probeOnly)) {
+            return ToolResultBlock.error("上一检验尚未收到保存回执。先调用 quant_save_note 保存结果与反证，再送审新假设。仅数据探查可设 probe_only=true。");
+        }
+        ctx.put("research.unsaved", false);
         ctx.put("research.reviewRequired", true);
         ctx.put(Verdict.class, new Verdict("", "", false));
         if (proposal == null || proposal.isBlank() || proposal.length() > 3000

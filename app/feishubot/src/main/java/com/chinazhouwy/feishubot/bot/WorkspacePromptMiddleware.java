@@ -51,7 +51,7 @@ public final class WorkspacePromptMiddleware implements MiddlewareBase {
                     + " 分类=" + intent + "。不要把缺少独立审核工具说成通道故障。排查服务用 server_status，"
                     + "开放研究或继续研究时先读上轮结论，自主拟定方案，第一步调用 quant_review 送审，不要让用户转交。"
                     + "REVISE 时按反证修改后再送，最多三轮，不通过就说明障碍。只有 ACCEPT 后才运行该方案。"
-                    + "工具失败按报错修正，不重复盲试。假设被否决，记录反证并自主提出一个不同的可检验替代假设再送审。"
+                    + "工具失败按报错修正，不重复盲试。假设被否决，先调用 quant_save_note 取得反证保存回执，然后自主提出一个不同的可检验替代假设再送审。"
                     + "无净值曲线的因子研究用 quant_save_note，正式回测用 quant_save_research。只凭真实回执报告审核、结果和 runId。"
                     + "无需询问是否继续或保存。只讨论或明确暂停时不要运行。量化沙箱只用于公开行情计算，不可探查宿主机、凭据或服务。";
         });
